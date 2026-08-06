@@ -4,6 +4,9 @@ cache/
 # Runtime state written by mac/obd-bridge.sh while a bridge is running
 .obd-bridge.state
 
+# Baud rate discovered by mac/obd-probe.py (machine-specific)
+.obd-baud
+
 # Local tooling scratch
 .omc/
 __pycache__/

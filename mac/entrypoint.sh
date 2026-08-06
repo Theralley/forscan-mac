@@ -21,6 +21,11 @@ export DISPLAY=:0
 log() { echo "[entrypoint] $*"; }
 
 # ---------------------------------------------------------------- X + VNC ---
+# We run as uid 1000, and Xvfb cannot create /tmp/.X11-unix itself without root
+# (it prints a scary-looking _XSERVTransmkdir error). /tmp is 1777, so just make
+# it ourselves and the warning goes away.
+mkdir -p /tmp/.X11-unix 2>/dev/null || true
+
 log "starting Xvfb on ${DISPLAY} (${GEOMETRY})"
 Xvfb "$DISPLAY" -screen 0 "$GEOMETRY" -nolisten tcp &
 XVFB_PID=$!

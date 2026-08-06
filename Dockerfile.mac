@@ -22,6 +22,11 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc /usr/share/man
 
+# Xvfb wants /tmp/.X11-unix to exist and be root-owned with the sticky bit.
+# Creating it here (as root) keeps the container running as uid 1000 without
+# Xvfb complaining on every start.
+RUN mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
+
 # Pre-create the mountpoints so named volumes inherit uid 1000 ownership
 # (Docker seeds an empty named volume from the image path, ownership included).
 RUN export uid=1000 gid=1000 && \

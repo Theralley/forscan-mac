@@ -2,6 +2,7 @@
 # FORScan-on-macOS driver. Replaces the upstream Makefile, which assumes Linux
 # (X11 socket forwarding, --net=host, --device passthrough, docker commit).
 #
+#   ./mac/fsmac doctor           preflight every dependency and port
 #   ./mac/fsmac build            build the amd64 image
 #   ./mac/fsmac fetch [ver]      download FORScan (default: latest from forscan.org)
 #   ./mac/fsmac install          silent-install FORScan into the persistent volume
@@ -15,6 +16,7 @@
 #   ./mac/fsmac winecfg          launch winecfg
 #   ./mac/fsmac shell            bash inside the container
 #   ./mac/fsmac status           show image/volume/container state
+#   ./mac/fsmac logs             follow the container log
 #   ./mac/fsmac stop             stop a running FORScan container
 #   ./mac/fsmac clean            remove container + image (keeps the wine volume)
 #   ./mac/fsmac purge            remove everything including the wine prefix volume
@@ -207,10 +209,87 @@ cmd_run() {
     -v "$REPO_DIR/shared:/home/forscan/FORScan" \
     -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
     "$IMAGE" >/dev/null || die "run failed"
-  info "container '$CONTAINER' started"
+  info "container '$CONTAINER' started - waiting for the FORScan window..."
+
+  # Don't hand back a VNC address before there is anything to look at; under
+  # emulation the first paint can take a while and a blank screen looks broken.
+  local i=0
+  while [ "$i" -lt 60 ]; do
+    if ! docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+      echo; docker logs "$CONTAINER" 2>&1 | tail -15
+      die "container exited - see the log above"
+    fi
+    if docker exec "$CONTAINER" xwininfo -root -tree -display :0 2>/dev/null \
+         | grep -qi 'FORScan v'; then
+      info "FORScan is up"
+      break
+    fi
+    sleep 2
+    i=$((i + 1))
+  done
+  [ "$i" -lt 60 ] || info "window not detected yet - it may still be starting"
+
   info "VNC:     vnc://127.0.0.1:$VNC_PORT      (./mac/fsmac vnc)"
   info "browser: http://127.0.0.1:$NOVNC_PORT/vnc.html"
-  info "logs:    docker logs -f $CONTAINER"
+  info "logs:    ./mac/fsmac logs"
+}
+
+cmd_logs() { need_docker; docker logs -f "$CONTAINER"; }
+
+# Preflight everything that has bitten this setup before.
+cmd_doctor() {
+  local fail=0
+  printf "%-26s " "Docker Desktop"
+  if docker info >/dev/null 2>&1; then echo "running"; else echo "NOT RUNNING"; fail=1; fi
+
+  printf "%-26s " "amd64 emulation"
+  if docker run --rm --platform linux/amd64 alpine:latest uname -m 2>/dev/null | grep -q x86_64
+  then echo "working"; else echo "FAILED"; fail=1; fi
+
+  printf "%-26s " "image $IMAGE"
+  if docker images -q "$IMAGE" | grep -q .; then echo "built"
+  else echo "missing (./mac/fsmac build)"; fail=1; fi
+
+  printf "%-26s " "wine prefix volume"
+  if docker volume ls -q -f name="^${VOLUME}$" | grep -q .; then echo "present"
+  else echo "missing (./mac/fsmac install)"; fi
+
+  printf "%-26s " "FORScan installed"
+  if [ -f cache/.installed-version ]; then echo "v$(cat cache/.installed-version)"
+  else echo "no (./mac/fsmac install)"; fi
+
+  printf "%-26s " "socat (for OBD bridge)"
+  if command -v socat >/dev/null 2>&1; then socat -V 2>&1 | awk '/^socat version/{print $3; exit}'
+  else echo "missing (brew install socat)"; fail=1; fi
+
+  printf "%-26s " "python3 (for probe)"
+  if command -v python3 >/dev/null 2>&1; then python3 -V 2>&1 | awk '{print $2}'
+  else echo "missing"; fail=1; fi
+
+  printf "%-26s " "USB serial adapters"
+  local devs
+  devs=$(ls /dev/cu.* 2>/dev/null | grep -iE 'usbserial|usbmodem|SLAB|wchusbserial' \
+         | grep -viE 'Bluetooth|debug|wlan' | tr '\n' ' ')
+  if [ -n "$devs" ]; then echo "$devs"; else echo "none plugged in"; fi
+
+  printf "%-26s " "OBD bridge"
+  if bridge_up; then echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?})"; else echo "down"; fi
+
+  printf "%-26s " "port $VNC_PORT (VNC)"
+  if lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1; then echo "in use"
+  else echo "free"; fi
+
+  printf "%-26s " "port 7000 (AirPlay)"
+  if lsof -nP -iTCP:7000 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "occupied - correctly avoided (bridge uses $OBD_PORT)"
+  else echo "free (bridge still uses $OBD_PORT)"; fi
+
+  printf "%-26s " "disk free"
+  df -h / | awk 'NR==2{print $4" available"}'
+
+  echo
+  [ "$fail" -eq 0 ] && info "all required checks passed" || info "some checks failed - see above"
+  return "$fail"
 }
 
 cmd_winecfg() {
@@ -283,6 +362,7 @@ case "${1:-}" in
   run) cmd_run ;; winecfg) cmd_winecfg ;; shell) cmd_shell ;;
   vnc) cmd_vnc ;; status) cmd_status ;; stop) cmd_stop ;;
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
+  doctor) cmd_doctor ;; logs) cmd_logs ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;
 esac

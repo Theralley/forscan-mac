@@ -18,7 +18,7 @@ set -euo pipefail
 
 # ELMconfig-style adapters (bbfly VINT-TT55502 and relatives) run their
 # USB-serial link at 500000. Standard ELM327 clones are usually 38400 or 115200.
-BAUD="${OBD_BAUD:-500000}"
+BAUD="${OBD_BAUD:-}"
 # NOT 7000: macOS ControlCenter (AirPlay Receiver) already listens there, and a
 # naive "is the port open?" check will happily bridge FORScan to AirPlay.
 PORT="${OBD_PORT:-7799}"
@@ -36,6 +36,15 @@ while [ $# -gt 0 ]; do
     *)  if [ -z "$DEV" ]; then DEV="$1"; else PORT="$1"; fi; shift ;;
   esac
 done
+
+# Baud precedence: --baud > $OBD_BAUD > whatever obd-probe.py discovered > 500000.
+# ELMconfig-style adapters (bbfly VINT-TT55502 and relatives) run their USB-serial
+# link at 500000; standard ELM327 clones are usually 38400 or 115200.
+if [ -z "$BAUD" ] && [ -f "$REPO_DIR/.obd-baud" ]; then
+  BAUD=$(tr -dc '0-9' < "$REPO_DIR/.obd-baud")
+  [ -n "$BAUD" ] && echo "using ${BAUD} baud (remembered by obd-probe.py)"
+fi
+BAUD="${BAUD:-500000}"
 
 if ! command -v socat >/dev/null 2>&1; then
   echo "socat not found. Install it with:  brew install socat" >&2

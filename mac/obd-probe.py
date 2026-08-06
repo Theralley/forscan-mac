@@ -142,6 +142,15 @@ def probe(dev, bauds):
     print()
     if hits:
         print(f"WORKING BAUD: {hits[0]}")
+        # Remember it so obd-bridge.sh defaults to the rate that actually works,
+        # instead of making you retype it every session.
+        try:
+            repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            with open(os.path.join(repo, ".obd-baud"), "w") as fh:
+                fh.write(str(hits[0]) + "\n")
+            print("Saved to .obd-baud - ./mac/obd-bridge.sh will use it by default.")
+        except OSError:
+            pass
         print(f"Start the bridge with:  ./mac/obd-bridge.sh {dev} --baud {hits[0]}")
         return 0
     print("No ELM327 response at any baud rate.")

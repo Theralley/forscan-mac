@@ -23,13 +23,18 @@ activation key survive without the commit dance.
 ## Quick start
 
 ```bash
+./mac/fsmac doctor     # preflight: Docker, emulation, socat, ports, adapters
 ./mac/fsmac build      # ~5 min, builds the amd64 image under emulation
 ./mac/fsmac install    # downloads the latest FORScan and silent-installs it
-./mac/fsmac run        # starts FORScan
+./mac/fsmac run        # starts FORScan and waits until the window is actually up
 ./mac/fsmac vnc        # opens Screen Sharing -> the FORScan window
 ```
 
 Browser alternative to `vnc`: <http://127.0.0.1:6081/vnc.html>
+
+`doctor` checks every dependency that has bitten this setup before — Docker, amd64
+emulation, the image and wine volume, socat, python3, connected adapters, and
+whether anything is squatting on the ports involved.
 
 ## Versions
 
@@ -79,12 +84,17 @@ this setup. Three things make it viable:
 ### Bringing up an adapter
 
 ```bash
-./mac/fsmac detect                       # what is plugged in, and its chipset
-./mac/fsmac probe                        # find the baud that answers with an ELM327 banner
-./mac/obd-bridge.sh --baud 500000        # start the bridge (own terminal, leave running)
-./mac/fsmac selftest                     # prove the whole chain before trusting FORScan to it
+./mac/fsmac detect        # what is plugged in, and its chipset
+./mac/fsmac probe         # find the baud that answers with an ELM327 banner
+./mac/obd-bridge.sh       # start the bridge (own terminal, leave running)
+./mac/fsmac selftest      # prove the whole chain before trusting FORScan to it
 ./mac/fsmac run
 ```
+
+`probe` writes the working rate to `.obd-baud`, and `obd-bridge.sh` picks it up
+automatically — so you only discover the baud once. Override any time with
+`--baud`, or `$OBD_BAUD`. Precedence is `--baud` > `$OBD_BAUD` > `.obd-baud` >
+500000.
 
 `selftest` talks ELM327 directly over `COM1` from inside the container and reports
 the banner — it isolates adapter/baud/bridge problems from FORScan problems.
