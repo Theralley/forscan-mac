@@ -1,0 +1,10 @@
+# Downloaded FORScan installers + version markers (tens of MB, fetched on demand)
+cache/
+
+# Runtime state written by mac/obd-bridge.sh while a bridge is running
+.obd-bridge.state
+
+# Local tooling scratch
+.omc/
+__pycache__/
+*.pyc

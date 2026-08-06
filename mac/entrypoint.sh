@@ -1,0 +1,162 @@
+#!/bin/bash
+# Container entrypoint for the macOS flavour.
+#
+# Starts a private X server + VNC inside the container (no XQuartz needed on the
+# Mac), optionally bridges a host TCP port to a Windows COM port, then runs the
+# requested MODE.
+#
+#   MODE=install   silent-install FORScan into the persistent wine prefix
+#   MODE=run       launch FORScan
+#   MODE=winecfg   launch winecfg
+#   MODE=shell     drop to bash (debugging)
+set -uo pipefail
+
+MODE="${MODE:-run}"
+GEOMETRY="${GEOMETRY:-1440x900x24}"
+export WINEARCH=win32
+export WINEPREFIX=/home/forscan/.wine
+export WINEDEBUG="${WINEDEBUG:--all}"
+export DISPLAY=:0
+
+log() { echo "[entrypoint] $*"; }
+
+# ---------------------------------------------------------------- X + VNC ---
+log "starting Xvfb on ${DISPLAY} (${GEOMETRY})"
+Xvfb "$DISPLAY" -screen 0 "$GEOMETRY" -nolisten tcp &
+XVFB_PID=$!
+
+for _ in $(seq 1 40); do
+  xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break
+  sleep 0.25
+done
+if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
+  log "FATAL: Xvfb failed to come up"; exit 1
+fi
+log "Xvfb up (pid $XVFB_PID)"
+
+# x11vnc binds inside the container only; the host publishes it on 127.0.0.1.
+x11vnc -display "$DISPLAY" -forever -shared -nopw -rfbport 5900 -quiet -bg >/dev/null 2>&1
+log "x11vnc listening on :5900"
+
+if [ -d /usr/share/novnc ]; then
+  websockify --web /usr/share/novnc 6080 localhost:5900 >/dev/null 2>&1 &
+  log "noVNC (browser) listening on :6080"
+fi
+
+# ------------------------------------------------------------ wine prefix ---
+if [ ! -f "$WINEPREFIX/system.reg" ]; then
+  log "initialising 32-bit wine prefix (first run, slow under emulation)..."
+  wineboot -u >/dev/null 2>&1
+  log "wine prefix ready"
+fi
+
+# --------------------------------------------------------- OBD serial link --
+# Docker Desktop on macOS cannot pass /dev/cu.* through. Instead the Mac runs
+# `mac/obd-bridge.sh` (socat, serial <-> TCP) and we pull that TCP stream into a
+# PTY here, then expose the PTY to wine as COM1.
+if [ -n "${OBD_HOST:-}" ]; then
+  OBD_PORT="${OBD_PORT:-7000}"
+  log "bridging ${OBD_HOST}:${OBD_PORT} -> COM1"
+  # Looped, because socat with waitslave exits once the slave side closes. FORScan
+  # reopens COM1 whenever you change connection settings or flip the HS-CAN/MS-CAN
+  # switch, and a one-shot bridge would silently be gone by then.
+  ( while true; do
+      socat PTY,link=/home/forscan/com1,raw,echo=0,waitslave \
+            "TCP:${OBD_HOST}:${OBD_PORT},nodelay,keepalive" >/dev/null 2>&1
+      sleep 0.5
+    done ) &
+  for _ in $(seq 1 40); do
+    [ -e /home/forscan/com1 ] && break
+    sleep 0.25
+  done
+  if [ -e /home/forscan/com1 ]; then
+    ln -sf /home/forscan/com1 "$WINEPREFIX/dosdevices/com1"
+    log "COM1 -> ${OBD_HOST}:${OBD_PORT} ready"
+  else
+    log "WARN: serial bridge did not come up; FORScan will see no adapter"
+  fi
+else
+  # Clear any COM1 mapping left in the volume by a previous session, otherwise
+  # FORScan sees a dangling port and reports a confusing adapter error.
+  rm -f "$WINEPREFIX/dosdevices/com1"
+  log "no OBD_HOST set - running without an adapter (demo/offline only)"
+fi
+
+# ------------------------------------------------------------------- run ----
+FORSCAN_EXE="$WINEPREFIX/drive_c/Program Files/FORScan/FORScan.exe"
+
+case "$MODE" in
+  install)
+    if [ ! -f /home/forscan/forscan_setup.exe ]; then
+      log "FATAL: /home/forscan/forscan_setup.exe missing (mount ./cache)"; exit 1
+    fi
+    log "running FORScan installer (silent, on the virtual display)"
+    wine /home/forscan/forscan_setup.exe /suppressmsgboxes /silent
+    if [ -f "$FORSCAN_EXE" ]; then
+      log "SUCCESS: FORScan installed"
+      ls -la "$WINEPREFIX/drive_c/Program Files/FORScan/" | head
+    else
+      log "FAILED: FORScan.exe not found after install"; exit 1
+    fi
+    ;;
+  run)
+    [ -f "$FORSCAN_EXE" ] || { log "FATAL: FORScan not installed - run 'install' first"; exit 1; }
+    log "launching FORScan - connect a VNC client to 127.0.0.1:5900"
+    wine "$FORSCAN_EXE"
+    ;;
+  winecfg)
+    log "launching winecfg - connect a VNC client to 127.0.0.1:5900"
+    winecfg
+    ;;
+  selftest)
+    # End-to-end check of the whole chain:
+    #   container -> TCP -> host socat -> USB serial -> adapter
+    # Talks ELM327 directly over COM1, without involving FORScan at all.
+    if [ -z "${OBD_HOST:-}" ]; then
+      log "FAIL: no OBD bridge configured (start ./mac/obd-bridge.sh first)"; exit 1
+    fi
+    if [ ! -e "$WINEPREFIX/dosdevices/com1" ]; then
+      log "FAIL: COM1 is not wired up"; exit 1
+    fi
+    log "sending 'ATI' to COM1 and waiting for an ELM327 banner..."
+    # Python rather than socat: the fd must stay open across write-then-read.
+    # Piping into socat closes the slave on EOF and races the reply away.
+    RESP=$(python3 - <<'PY'
+import os, select, sys, time
+fd = os.open("/home/forscan/com1", os.O_RDWR | os.O_NOCTTY)
+os.write(fd, b"ATI\r")
+buf, deadline = b"", time.time() + 4
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.3)
+    if r:
+        chunk = os.read(fd, 256)
+        if chunk:
+            buf += chunk
+            if b">" in buf:
+                break
+os.close(fd)
+sys.stdout.write(buf.decode("ascii", "replace"))
+PY
+)
+    CLEAN=$(echo "$RESP" | tr -d '\r' | tr '\n' ' ' | sed 's/  */ /g')
+    if echo "$RESP" | grep -qiE 'ELM ?327|OBD|v[0-9]\.[0-9]'; then
+      log "PASS: adapter replied -> '$CLEAN'"
+      log "The full macOS -> Docker -> wine -> COM1 chain is working."
+      exit 0
+    fi
+    if [ -n "$CLEAN" ]; then
+      log "PARTIAL: got data but no ELM327 banner -> '$CLEAN'"
+      log "Likely a baud mismatch. Run ./mac/obd-probe.py to find the right rate."
+      exit 1
+    fi
+    log "FAIL: no response from the adapter."
+    log "Check: adapter plugged into car and Mac, ignition on, correct baud rate."
+    exit 1
+    ;;
+  shell)
+    exec /bin/bash
+    ;;
+  *)
+    log "unknown MODE='$MODE'"; exit 1
+    ;;
+esac

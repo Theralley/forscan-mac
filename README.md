@@ -1,5 +1,12 @@
 ![image](https://github.com/shiocd/forscan-linux/assets/664928/f0c852db-7fff-4851-9b60-4f1c3daf8b57)
 
+> ### 🍎 Running macOS on Apple Silicon? See **[README-mac.md](README-mac.md)**
+>
+> This fork adds a macOS (M-series) path alongside the Linux one. The Linux setup
+> below does not work as-is on a Mac: the host is arm64, there is no X11 socket to
+> forward, and Docker Desktop has no USB passthrough. `Dockerfile.mac` + `mac/`
+> handle all three. The original Linux files are untouched.
+
 ### WHAT IS THIS THING ?
 A way to run the 32-bit forscan windows software (forscan.org) in x86-64 linux env.
 

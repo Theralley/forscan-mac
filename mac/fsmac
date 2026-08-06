@@ -1,0 +1,288 @@
+#!/bin/bash
+# FORScan-on-macOS driver. Replaces the upstream Makefile, which assumes Linux
+# (X11 socket forwarding, --net=host, --device passthrough, docker commit).
+#
+#   ./mac/fsmac build            build the amd64 image
+#   ./mac/fsmac fetch [ver]      download FORScan (default: latest from forscan.org)
+#   ./mac/fsmac install          silent-install FORScan into the persistent volume
+#   ./mac/fsmac update           fetch the latest release and reinstall
+#   ./mac/fsmac versions         latest available vs downloaded vs installed
+#   ./mac/fsmac run              launch FORScan (then: ./mac/fsmac vnc)
+#   ./mac/fsmac vnc              open macOS Screen Sharing against the container
+#   ./mac/fsmac detect           list connected OBD adapters and their chipsets
+#   ./mac/fsmac probe [args]     find the adapter's working baud rate
+#   ./mac/fsmac selftest         end-to-end check: container -> COM1 -> adapter
+#   ./mac/fsmac winecfg          launch winecfg
+#   ./mac/fsmac shell            bash inside the container
+#   ./mac/fsmac status           show image/volume/container state
+#   ./mac/fsmac stop             stop a running FORScan container
+#   ./mac/fsmac clean            remove container + image (keeps the wine volume)
+#   ./mac/fsmac purge            remove everything including the wine prefix volume
+set -uo pipefail
+
+IMAGE=forscan:mac
+VOLUME=forscan-wine
+CONTAINER=forscan-mac
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VNC_PORT="${VNC_PORT:-5901}"
+NOVNC_PORT="${NOVNC_PORT:-6081}"
+# NOT 7000: macOS ControlCenter (AirPlay Receiver) listens on 7000 by default,
+# which made a naive port probe think the OBD bridge was up and wire FORScan's
+# COM1 straight to AirPlay.
+OBD_PORT="${OBD_PORT:-7799}"
+BRIDGE_STATE=".obd-bridge.state"
+FORSCAN_URL_BASE="https://forscan.org"
+
+cd "$REPO_DIR"
+
+die() { echo "error: $*" >&2; exit 1; }
+info() { echo "==> $*"; }
+
+need_docker() {
+  docker info >/dev/null 2>&1 || die "Docker Desktop is not running. Start it first."
+}
+
+# Detect whether OUR serial bridge is up, so we only wire COM1 when it is real.
+#
+# A bare port probe is NOT enough. macOS ControlCenter (AirPlay Receiver) listens
+# on 7000 by default, and an earlier version of this script happily bridged
+# FORScan's COM1 to AirPlay because "something answered". obd-bridge.sh now drops
+# a state file, and we cross-check the recorded pid and port against it.
+BRIDGE_DEV=""
+bridge_up() {
+  [ -f "$BRIDGE_STATE" ] || return 1
+  BRIDGE_PID=""; BRIDGE_PORT=""; BRIDGE_DEV=""; BRIDGE_BAUD=""
+  . "$BRIDGE_STATE"
+  [ -n "$BRIDGE_PID" ] || return 1
+  kill -0 "$BRIDGE_PID" 2>/dev/null || return 1     # stale file, bridge died
+  [ -n "$BRIDGE_PORT" ] || return 1
+  nc -z 127.0.0.1 "$BRIDGE_PORT" >/dev/null 2>&1 || return 1
+  OBD_PORT="$BRIDGE_PORT"
+  return 0
+}
+
+cmd_build() {
+  need_docker
+  info "building $IMAGE (linux/amd64 under emulation - first build is slow)"
+  docker build --platform linux/amd64 -f Dockerfile.mac -t "$IMAGE" . \
+    || die "build failed"
+  info "built $IMAGE"
+}
+
+# Scrape download.html for the newest release. Sorted numerically rather than
+# lexically so 2.3.9 does not beat 2.3.71.
+latest_version() {
+  curl -sL --max-time 60 "$FORSCAN_URL_BASE/download.html" \
+    | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \
+    | sed -E 's/FORScanSetup(.*)\.release\.exe/\1/I' \
+    | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1
+}
+
+# A truncated download still starts with a valid PE32 header, so checking the
+# magic alone is not enough - size is what catches a half-finished file.
+verify_installer() {
+  local f="$1" expected="${2:-}" size
+  [ -f "$f" ] || return 1
+  file "$f" | grep -q 'PE32 executable' || return 1
+  size=$(stat -f%z "$f" 2>/dev/null || echo 0)
+  [ "$size" -ge 10000000 ] || return 1        # every FORScan release is tens of MB
+  case "$expected" in
+    ''|*[!0-9]*) return 0 ;;                  # no Content-Length to compare against
+    *) [ "$size" -eq "$expected" ] ;;
+  esac
+}
+
+cmd_fetch() {
+  local want="${1:-latest}" ver url expected part
+  mkdir -p cache
+  if [ "$want" = "latest" ]; then
+    info "resolving latest release from $FORSCAN_URL_BASE/download.html"
+    ver=$(latest_version)
+    [ -n "$ver" ] || die "could not determine the latest version from the download page"
+    info "latest release is $ver"
+  else
+    ver="$want"
+    info "using pinned version $ver"
+  fi
+
+  url="$FORSCAN_URL_BASE/download/FORScanSetup${ver}.release.exe"
+  # Grab Content-Length up front so we can tell complete from truncated.
+  expected=$(curl -sIL --max-time 60 "$url" \
+             | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)
+
+  if [ "$(cat cache/.fetched-version 2>/dev/null)" = "$ver" ] \
+     && verify_installer cache/forscan_setup.exe "$expected"; then
+    info "v$ver already downloaded and intact - skipping download"
+    return 0
+  fi
+
+  # Download to a per-version .part file and only promote it on success. A
+  # throttled or reset transfer must never destroy a good cached installer,
+  # and per-version naming keeps -C - from resuming into the wrong release.
+  part="cache/forscan_setup.${ver}.exe.part"
+  info "downloading $url"
+  curl -L --fail --no-progress-meter -C - \
+       --retry 5 --retry-delay 5 --retry-connrefused \
+       --connect-timeout 30 --max-time 3600 \
+       --speed-limit 2048 --speed-time 60 \
+       -o "$part" "$url" \
+    || die "download failed or stalled (forscan.org throttles repeat downloads) - re-run to resume from $(stat -f%z "$part" 2>/dev/null || echo 0) bytes"
+
+  verify_installer "$part" "$expected" \
+    || die "incomplete download: got $(stat -f%z "$part" 2>/dev/null || echo 0) bytes, expected ${expected:-unknown} - re-run to resume"
+
+  mv "$part" cache/forscan_setup.exe
+  echo "$ver" > cache/.fetched-version
+  info "saved cache/forscan_setup.exe ($(du -h cache/forscan_setup.exe | cut -f1)) = v$ver"
+}
+
+cmd_versions() {
+  local latest fetched installed
+  latest=$(latest_version)
+  fetched=$([ -f cache/.fetched-version ] && cat cache/.fetched-version || echo "-")
+  installed=$([ -f cache/.installed-version ] && cat cache/.installed-version || echo "-")
+  echo "latest available : ${latest:-unknown (could not reach forscan.org)}"
+  echo "downloaded       : $fetched"
+  echo "installed        : $installed"
+  if [ -n "$latest" ] && [ "$installed" != "-" ] && [ "$installed" != "$latest" ]; then
+    echo
+    info "update available: $installed -> $latest   (./mac/fsmac update)"
+  fi
+}
+
+# Fetch the newest release and reinstall over the existing prefix, which keeps
+# settings, profiles and the activation key (they live in the volume, not the exe).
+cmd_update() {
+  local before after
+  before=$([ -f cache/.installed-version ] && cat cache/.installed-version || echo "-")
+  cmd_fetch latest
+  after=$(cat cache/.fetched-version)
+  if [ "$before" = "$after" ]; then
+    info "already on v$after - reinstalling anyway"
+  else
+    info "updating v$before -> v$after"
+  fi
+  cmd_install
+}
+
+cmd_detect() {
+  [ -x mac/obd-probe.py ] || die "mac/obd-probe.py missing"
+  ./mac/obd-probe.py --list
+}
+
+cmd_probe() { shift 2>/dev/null; ./mac/obd-probe.py "$@"; }
+
+cmd_install() {
+  need_docker
+  [ -f cache/forscan_setup.exe ] || cmd_fetch
+  docker rm -f "$CONTAINER" >/dev/null 2>&1
+  info "installing FORScan into volume '$VOLUME' (slow under emulation)"
+  docker run --rm --platform linux/amd64 \
+    -e MODE=install \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$REPO_DIR/cache/forscan_setup.exe:/home/forscan/forscan_setup.exe:ro" \
+    -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
+    "$IMAGE" || die "install failed"
+  [ -f cache/.fetched-version ] && cp cache/.fetched-version cache/.installed-version
+  info "installed v$(cat cache/.installed-version 2>/dev/null || echo '?')"
+}
+
+cmd_run() {
+  need_docker
+  docker rm -f "$CONTAINER" >/dev/null 2>&1
+  local obd=""
+  if bridge_up; then
+    obd="-e OBD_HOST=host.docker.internal -e OBD_PORT=$OBD_PORT"
+    info "OBD bridge up ($BRIDGE_DEV on 127.0.0.1:$OBD_PORT) - wiring it to COM1"
+  else
+    info "no OBD bridge running - starting WITHOUT an adapter"
+    info "  (run ./mac/obd-bridge.sh in another terminal first for a real connection)"
+  fi
+  # Ports bound to 127.0.0.1 only - never expose the VNC session to the LAN.
+  docker run -d --name "$CONTAINER" --platform linux/amd64 \
+    -e MODE=run $obd \
+    -p "127.0.0.1:$VNC_PORT:5900" \
+    -p "127.0.0.1:$NOVNC_PORT:6080" \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$REPO_DIR/shared:/home/forscan/FORScan" \
+    -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
+    "$IMAGE" >/dev/null || die "run failed"
+  info "container '$CONTAINER' started"
+  info "VNC:     vnc://127.0.0.1:$VNC_PORT      (./mac/fsmac vnc)"
+  info "browser: http://127.0.0.1:$NOVNC_PORT/vnc.html"
+  info "logs:    docker logs -f $CONTAINER"
+}
+
+cmd_winecfg() {
+  need_docker
+  docker rm -f "$CONTAINER" >/dev/null 2>&1
+  docker run -d --name "$CONTAINER" --platform linux/amd64 \
+    -e MODE=winecfg \
+    -p "127.0.0.1:$VNC_PORT:5900" \
+    -p "127.0.0.1:$NOVNC_PORT:6080" \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
+    "$IMAGE" >/dev/null || die "winecfg failed"
+  info "winecfg running - connect with ./mac/fsmac vnc"
+}
+
+# Prove the whole chain works before trusting FORScan to it.
+cmd_selftest() {
+  need_docker
+  bridge_up || die "no OBD bridge running - start ./mac/obd-bridge.sh in another terminal first"
+  info "bridge: $BRIDGE_DEV @ ${BRIDGE_BAUD:-?} baud -> 127.0.0.1:$OBD_PORT"
+  docker run --rm --platform linux/amd64 \
+    -e MODE=selftest -e OBD_HOST=host.docker.internal -e OBD_PORT="$OBD_PORT" \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
+    "$IMAGE"
+}
+
+cmd_shell() {
+  need_docker
+  docker run --rm -it --platform linux/amd64 \
+    -e MODE=shell \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$REPO_DIR/shared:/home/forscan/FORScan" \
+    -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
+    "$IMAGE"
+}
+
+cmd_vnc() {
+  info "opening Screen Sharing against 127.0.0.1:$VNC_PORT (no password)"
+  open "vnc://127.0.0.1:$VNC_PORT"
+}
+
+cmd_status() {
+  need_docker
+  echo "image:     $(docker images -q "$IMAGE" | head -1 | grep -q . && echo "$IMAGE present" || echo 'not built')"
+  echo "volume:    $(docker volume ls -q -f name="^${VOLUME}$" | grep -q . && echo "$VOLUME present" || echo 'not created')"
+  echo "container: $(docker ps -a --filter "name=^${CONTAINER}$" --format '{{.Status}}' | head -1 || echo none)"
+  echo "installer: $([ -f cache/forscan_setup.exe ] && du -h cache/forscan_setup.exe | cut -f1 || echo 'not downloaded')"
+  echo "installed: v$([ -f cache/.installed-version ] && cat cache/.installed-version || echo '-')"
+  printf "obd bridge: "
+  if bridge_up; then
+    echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?} baud on 127.0.0.1:$OBD_PORT)"
+  else
+    echo "down"
+  fi
+}
+
+cmd_stop()  { docker rm -f "$CONTAINER" >/dev/null 2>&1; info "stopped"; }
+cmd_clean() { cmd_stop; docker rmi -f "$IMAGE" >/dev/null 2>&1; info "image removed (wine volume kept)"; }
+cmd_purge() {
+  cmd_clean
+  docker volume rm -f "$VOLUME" >/dev/null 2>&1
+  rm -f cache/.installed-version          # the prefix is gone, so nothing is installed
+  info "wine volume removed"
+}
+
+case "${1:-}" in
+  build) cmd_build ;; fetch) cmd_fetch "${2:-latest}" ;; install) cmd_install ;;
+  update) cmd_update ;; versions) cmd_versions ;;
+  run) cmd_run ;; winecfg) cmd_winecfg ;; shell) cmd_shell ;;
+  vnc) cmd_vnc ;; status) cmd_status ;; stop) cmd_stop ;;
+  detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
+  clean) cmd_clean ;; purge) cmd_purge ;;
+  *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;
+esac

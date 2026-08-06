@@ -1,0 +1,42 @@
+# FORScan on macOS (Apple Silicon) — amd64 image run under Docker Desktop emulation.
+#
+# Differences vs the upstream Linux Dockerfile:
+#   * pinned to linux/amd64 so it works on arm64 Macs (wine32 needs x86)
+#   * ships its own X server (Xvfb) + VNC, because macOS has no X11 socket to
+#     forward and Docker Desktop has no --net=host / /tmp/.X11-unix
+#   * ships socat, because Docker Desktop on macOS cannot pass USB devices
+#     through; the OBD adapter is reached over TCP from the host instead
+#   * wine prefix lives in a named volume, so no `docker commit` dance
+FROM --platform=linux/amd64 ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 32-bit runtime for the 32-bit FORScan binary
+RUN dpkg --add-architecture i386
+
+RUN apt-get update && apt-get install --no-install-recommends -y \
+      ca-certificates wget \
+      wine wine32 winbind \
+      xvfb x11vnc novnc websockify \
+      socat procps x11-utils \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc /usr/share/man
+
+# Pre-create the mountpoints so named volumes inherit uid 1000 ownership
+# (Docker seeds an empty named volume from the image path, ownership included).
+RUN export uid=1000 gid=1000 && \
+    echo "forscan:x:${uid}:${gid}:forscan,,,:/home/forscan:/bin/bash" >> /etc/passwd && \
+    echo "forscan:x:${uid}:" >> /etc/group && \
+    mkdir -p /home/forscan/.wine /home/forscan/FORScan && \
+    chown ${uid}:${gid} -R /home/forscan
+
+COPY --chown=1000:1000 mac/entrypoint.sh /home/forscan/entrypoint.sh
+RUN chmod +x /home/forscan/entrypoint.sh
+
+USER forscan
+ENV HOME=/home/forscan \
+    WINEARCH=win32 \
+    WINEPREFIX=/home/forscan/.wine \
+    DISPLAY=:0
+
+ENTRYPOINT ["/home/forscan/entrypoint.sh"]
