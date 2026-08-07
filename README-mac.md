@@ -317,23 +317,44 @@ Work down this list — the bridge is rarely the problem once `selftest` passes:
 > values after activating**, and note that the wine volume must survive too: `purge`
 > destroys it, licence included.
 
-```bash
-./mac/fsmac license                          # show the Hardware ID + what is staged
-./mac/fsmac license ~/Downloads/<key-file>   # stage the key
+### Loading the key
+
+Click **Load license key** and pick the file straight out of your Mac's Downloads
+folder — it is mounted as **drive `D:`**:
+
+```
+Load license key → D: → the file you just downloaded
 ```
 
-Then in FORScan: **Load license key → drive L: → your file**.
+Nothing to copy first. A Windows file dialog can only see wine drives, so a host
+folder has to be mapped to a drive letter to exist at all; `D:` is that mapping.
+There is also a `Downloads` shortcut on the wine desktop for when the dialog opens in
+the user profile instead of at the drive list.
 
-The `license` command copies the key into `shared/license/`, which the entrypoint maps
-to wine **drive `L:`**. That mapping is the point: without it the folder is only
-reachable as `Z:\home\forscan\FORScan\license\...`, six levels down the drive that
-maps the whole container filesystem. There's also a `License` shortcut on the wine
-desktop if the dialog opens in the user profile rather than at the drive list.
+**`D:` is read-only.** FORScan is a closed-source Windows binary and this does hand it
+your download folder — 795 files here, including things that have nothing to do with
+cars. The `:ro` bind mount means it can *read* them but can never modify or delete
+one (verified: both a direct write and a write through wine are refused). If you would
+rather not expose the folder at all:
 
-You can equally just drop the file into `shared/license/` in Finder — same folder,
-same `L:` drive. The command exists because it also prints the Hardware ID (read out
-of the log, so no squinting at the GUI or fighting the VNC clipboard) and sets mode
-`600` on the key.
+```bash
+FORSCAN_HOST_DIR=none ./mac/fsmac run        # mount nothing; use L: below
+FORSCAN_HOST_DIR=~/keys ./mac/fsmac run      # or expose a narrower folder
+```
+
+### The staging alternative
+
+`shared/license/` is mapped to **drive `L:`** and holds exactly the key — one
+directory, nothing else in it. Use this if you set `FORSCAN_HOST_DIR=none`.
+
+```bash
+./mac/fsmac license                          # show the Hardware ID + what is staged
+./mac/fsmac license ~/Downloads/<key-file>   # copy the key in, chmod 600
+```
+
+Dropping the file into `shared/license/` in Finder does the same thing. The command
+exists because it also prints the Hardware ID (read out of the log, so no squinting at
+the GUI or fighting the VNC clipboard).
 
 `shared/license/` is gitignored. This repo is public and that key is paid, personal,
 and bound to your hardware — keep it out of commits.
@@ -449,8 +470,10 @@ The container tests also assert the noVNC origin lock in both directions — a f
   starts, FORScan renders, and COM1 returns the adapter banner
 - **Hardware ID is now stable** — 14 unique IDs across the first 14 launches, then
   1 across 2 freshly created containers once the MAC and hostname were pinned
-- Wine enumerates the licence drop as a real drive: `dir L:\` inside the container
-  lists the staged file
+- Wine enumerates both host folders as real drives: `dir L:\` lists the staged key,
+  `dir D:\` lists the Mac's Downloads folder
+- `D:` is genuinely read-only — a direct write and a write through wine are both
+  refused, and nothing appeared on the host
 
 Not yet verified: **a live vehicle** — module scan, DTC read, live data. Everything
 up to and including the adapter is proven.
@@ -466,6 +489,7 @@ up to and including the adapter is proven.
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
 | `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
 | `shared/license/` | drop the licence key here — appears as drive `L:` (gitignored) |
+| `~/Downloads` | mounted read-only as drive `D:` (`FORSCAN_HOST_DIR` to change) |
 | `mac/forscan-installers.manifest` | known-good installer checksums |
 | `tests/elm327_sim.py` | ELM327 stand-in (TCP or PTY) so tests need no hardware |
 | `tests/run.sh` | syntax + shellcheck + unit + container tests |

@@ -32,6 +32,32 @@ VOLUME=forscan-wine
 CONTAINER=forscan-mac
 NETWORK=forscan-net
 
+# ~/Downloads, mounted READ-ONLY as wine drive D:. This is what lets FORScan's
+# "Load license key" dialog open the key you just downloaded, with no copying
+# step in between - the dialog can only see wine drives, so a host folder has to
+# be mapped to a drive letter to exist at all.
+#
+# Read-only is not incidental. FORScan is a closed-source Windows binary and this
+# hands it your download folder; :ro means it can read what is in there but can
+# never modify or delete anything. If that trade is not one you want, set
+# FORSCAN_HOST_DIR=none and use ./shared/license (drive L:) instead, which
+# exposes exactly one directory holding exactly the key.
+FORSCAN_HOST_DIR="${FORSCAN_HOST_DIR:-$HOME/Downloads}"
+
+# Sets HOSTDIR_ARGS. Empty when disabled or missing, so it must be expanded with
+# the ${a[@]+...} guard below.
+hostdir_args() {
+  HOSTDIR_ARGS=()
+  case "$FORSCAN_HOST_DIR" in
+    ''|none|NONE|None) return 0 ;;
+  esac
+  if [ ! -d "$FORSCAN_HOST_DIR" ]; then
+    warn "FORSCAN_HOST_DIR '$FORSCAN_HOST_DIR' is not a directory - not mounting it"
+    return 0
+  fi
+  HOSTDIR_ARGS=(-v "$FORSCAN_HOST_DIR:/home/forscan/hostdir:ro")
+}
+
 # FORScan's Hardware ID - the value an Extended licence is bound to - is derived
 # from the MAC address and the computer name. Docker randomises BOTH on every
 # `docker run`, so this setup produced a different Hardware ID on all 14 of its
@@ -335,6 +361,7 @@ cmd_run() {
     info "  (run ./mac/obd-bridge.sh in another terminal first for a real connection)"
   fi
 
+  hostdir_args
   ensure_network
 
   # Ports publish to 127.0.0.1 only, so the LAN cannot reach them. That is NOT
@@ -349,7 +376,8 @@ cmd_run() {
     --pids-limit=512 --memory=4g \
     -e MODE=run -e GEOMETRY="$GEOMETRY" \
     -e NOVNC_ORIGIN="$(novnc_origins)" \
-    "${obd_args[@]}" \
+    ${obd_args[@]+"${obd_args[@]}"} \
+    ${HOSTDIR_ARGS[@]+"${HOSTDIR_ARGS[@]}"} \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \

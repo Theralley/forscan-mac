@@ -181,6 +181,40 @@ check "staged key is not world-readable" "$(stat -f%Lp "$LICENSE_DIR/my.key" 2>/
 check "missing source rejected" "$?" "1"
 
 echo
+echo "hostdir_args"
+# shellcheck disable=SC2034  # read by hostdir_args(), which is sourced from fsmac
+FORSCAN_HOST_DIR="$TMP"; hostdir_args
+check "existing dir is mounted read-only" "${HOSTDIR_ARGS[*]}" "-v $TMP:/home/forscan/hostdir:ro"
+FORSCAN_HOST_DIR=none; hostdir_args
+check "none disables the mount" "${#HOSTDIR_ARGS[@]}" "0"
+# shellcheck disable=SC2034  # same - the last assignment is read by hostdir_args
+FORSCAN_HOST_DIR="$TMP/not-a-real-dir"; hostdir_args 2>/dev/null
+check "missing dir is skipped, not fatal" "${#HOSTDIR_ARGS[@]}" "0"
+
+echo
+echo "empty-array expansion (macOS bash 3.2)"
+# The bug this pins: `"${a[@]}"` on an EMPTY array is an unbound-variable error
+# under `set -u` in bash < 4.4, and /bin/bash on macOS is 3.2. It made
+# `fsmac run` die outright whenever no OBD bridge was running - i.e. for every
+# first-time user following the quick start. Both the idiom and the call sites
+# are checked, because getting this right once does not stop the next person
+# adding an unguarded expansion.
+# Non-zero, not a specific code: bash 3.2 exits 127 here, newer bash exits 1.
+/bin/bash -c 'set -uo pipefail; a=(); printf "%s" "${a[@]}"' 2>/dev/null
+check "unguarded expansion still fails (bug is real)" \
+      "$([ "$?" -ne 0 ] && echo fails || echo survives)" "fails"
+/bin/bash -c 'set -uo pipefail; a=(); printf "%s" ${a[@]+"${a[@]}"}' 2>/dev/null
+check "guarded expansion survives"                   "$?" "0"
+
+# CURL_PROTO and filter are assigned non-empty at every use; anything else must
+# carry the guard.
+unguarded=$(grep -n '\[@\]}"' "$REPO/mac/fsmac" \
+            | grep -v '\[@\]+"' \
+            | grep -vE 'CURL_PROTO|filter' \
+            | wc -l | tr -d ' ')
+check "no unguarded array expansions remain" "$unguarded" "0"
+
+echo
 echo "version sort (2.3.9 must not beat 2.3.71)"
 newest=$(printf 'FORScanSetup2.3.9.release.exe\nFORScanSetup2.3.71.release.exe\nFORScanSetup2.3.65.release.exe\n' \
   | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \

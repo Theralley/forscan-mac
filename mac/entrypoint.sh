@@ -166,6 +166,23 @@ else
   log "WARN: could not create $LICENSE_DIR - 'Load license key' will not see ./shared/license"
 fi
 
+# The Mac folder itself (~/Downloads by default), read-only, as drive D:. Without
+# a drive letter a host mount does not exist as far as a Windows file dialog is
+# concerned, so this is what makes "Load license key" able to open a file you
+# just downloaded without copying it anywhere first.
+#
+# The bind mount is :ro at the docker level, which is the real guarantee - the
+# symlink here only decides where it appears. Absent when fsmac was run with
+# FORSCAN_HOST_DIR=none, so this is conditional rather than assumed.
+if [ -d /home/forscan/hostdir ]; then
+  ln -sfn /home/forscan/hostdir "$WINEPREFIX/dosdevices/d:"
+  ln -sfn /home/forscan/hostdir "$WINEPREFIX/drive_c/users/forscan/Desktop/Downloads" 2>/dev/null
+  log "host folder -> drive D: (read-only) in FORScan's file dialog"
+else
+  rm -f "$WINEPREFIX/dosdevices/d:"    # do not leave a dangling drive from a previous run
+  log "no host folder mounted (FORSCAN_HOST_DIR=none) - use ./shared/license, drive L:"
+fi
+
 # --------------------------------------------------------- OBD serial link --
 # Docker Desktop on macOS cannot pass /dev/cu.* through. Instead the Mac runs
 # `mac/obd-bridge.sh` (socat, serial <-> TCP) and we pull that TCP stream into a
