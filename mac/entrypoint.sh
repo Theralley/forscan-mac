@@ -149,6 +149,23 @@ else
   log "WARN: $HOST_LOGDIR not writable - FORScan log stays inside the wine volume"
 fi
 
+# --------------------------------------------------------- licence drop ------
+# "Load license key" opens a Windows file dialog, and the only paths it can see
+# are wine drives. Without this, a key file sitting on the Mac is reachable only
+# as Z:\home\forscan\FORScan\... - six levels deep, through the drive that maps
+# the entire container filesystem. Mapping the drop folder to its own drive
+# letter makes it the first thing in the drive list instead.
+LICENSE_DIR=/home/forscan/FORScan/license
+if mkdir -p "$LICENSE_DIR" 2>/dev/null; then
+  ln -sfn "$LICENSE_DIR" "$WINEPREFIX/dosdevices/l:"
+  # Belt and braces: the dialog may open in the user's profile rather than at
+  # the drive list, so leave a door there too.
+  ln -sfn "$LICENSE_DIR" "$WINEPREFIX/drive_c/users/forscan/Desktop/License" 2>/dev/null
+  log "licence drop: ./shared/license -> drive L: in FORScan's file dialog"
+else
+  log "WARN: could not create $LICENSE_DIR - 'Load license key' will not see ./shared/license"
+fi
+
 # --------------------------------------------------------- OBD serial link --
 # Docker Desktop on macOS cannot pass /dev/cu.* through. Instead the Mac runs
 # `mac/obd-bridge.sh` (socat, serial <-> TCP) and we pull that TCP stream into a

@@ -21,6 +21,7 @@
 #   ./mac/fsmac status           show image/volume/container state
 #   ./mac/fsmac logs             follow the container log
 #   ./mac/fsmac fslog [-f] [-a]  FORScan's own log - why it did or did not connect
+#   ./mac/fsmac license [file]   show the Hardware ID / stage a licence key file
 #   ./mac/fsmac stop             stop a running FORScan container
 #   ./mac/fsmac clean            remove container + image (keeps the wine volume)
 #   ./mac/fsmac purge            remove everything including the wine prefix volume
@@ -30,6 +31,19 @@ IMAGE=forscan:mac
 VOLUME=forscan-wine
 CONTAINER=forscan-mac
 NETWORK=forscan-net
+
+# FORScan's Hardware ID - the value an Extended licence is bound to - is derived
+# from the MAC address and the computer name. Docker randomises BOTH on every
+# `docker run`, so this setup produced a different Hardware ID on all 14 of its
+# first 14 launches, and a purchased licence would have stopped working on the
+# very next start. Pinning them makes the ID stable.
+#
+# 02: prefix = locally administered, so it can never collide with real hardware.
+# Change either of these and the Hardware ID changes with it - which invalidates
+# an activated licence. They are overridable only because a second, deliberately
+# separate installation would need different values.
+FORSCAN_MAC="${FORSCAN_MAC:-02:42:ac:1f:05:ca}"
+FORSCAN_HOSTNAME="${FORSCAN_HOSTNAME:-forscan-mac}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VNC_PORT="${VNC_PORT:-5901}"
 # Startup desktop size. Change it live from the VNC client, or with
@@ -330,6 +344,7 @@ cmd_run() {
   # websockify's ExpectOrigin check in the entrypoint.
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
     --network "$NETWORK" \
+    --mac-address "$FORSCAN_MAC" --hostname "$FORSCAN_HOSTNAME" \
     --cap-drop=ALL --security-opt=no-new-privileges:true \
     --pids-limit=512 --memory=4g \
     -e MODE=run -e GEOMETRY="$GEOMETRY" \
@@ -483,6 +498,7 @@ cmd_winecfg() {
   ensure_network
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
     --network "$NETWORK" \
+    --mac-address "$FORSCAN_MAC" --hostname "$FORSCAN_HOSTNAME" \
     --cap-drop=ALL --security-opt=no-new-privileges:true \
     -e MODE=winecfg -e GEOMETRY="$GEOMETRY" \
     -e NOVNC_ORIGIN="$(novnc_origins)" \
@@ -500,6 +516,9 @@ cmd_selftest() {
   bridge_up || die "no OBD bridge running - start ./mac/obd-bridge.sh in another terminal first"
   info "bridge: $BRIDGE_DEV @ ${BRIDGE_BAUD:-?} baud -> 127.0.0.1:$OBD_PORT"
   ensure_network
+  # Deliberately NOT pinning the MAC/hostname here: selftest runs alongside a
+  # live `run` container on the same network, and two containers claiming one
+  # MAC is a collision. Nothing here reads the Hardware ID anyway.
   docker run --rm --platform linux/amd64 \
     --network "$NETWORK" \
     --cap-drop=ALL --security-opt=no-new-privileges:true \
@@ -541,18 +560,68 @@ cmd_fslog() {
   local filter=(grep --line-buffered -v 'Profiling:')
   [ "$all" -eq 1 ] && filter=(cat)
 
+  # FORScan is a Windows app and writes CRLF; the stray CR makes a terminal
+  # redraw over the line it just printed, and quietly breaks string comparisons
+  # for anything parsing this output.
   if [ "$follow" -eq 1 ]; then
-    tail -n "$lines" -f "$FSLOG" | "${filter[@]}"
+    tail -n "$lines" -f "$FSLOG" | "${filter[@]}" | tr -d '\r'
   else
     # Filter first, THEN tail: otherwise "last 80 lines" is 80 lines of profiling
     # spam and none of the content the filter exists to surface.
-    "${filter[@]}" < "$FSLOG" | tail -n "$lines"
+    "${filter[@]}" < "$FSLOG" | tail -n "$lines" | tr -d '\r'
+  fi
+}
+
+# Staging area for the licence key. The entrypoint maps this to drive L: inside
+# wine, so "Load license key" finds it in two clicks instead of six.
+#
+# Deliberately not automated further than this: FORScan reads the key itself and
+# binds it to the Hardware ID, and nothing here should be poking at licence state
+# behind its back.
+LICENSE_DIR="$REPO_DIR/shared/license"
+cmd_license() {
+  local src="${1:-}" dest
+
+  if [ -z "$src" ]; then
+    local hwid
+    hwid=$(grep -oh 'Hardware Id: .*' "$FSLOG" 2>/dev/null | tr -d '\r' | tail -1)
+    if [ -n "$hwid" ]; then
+      info "${hwid#Hardware Id: }  <- FORScan's Hardware ID (from its log)"
+      info "the licence you buy is bound to THIS value; it is stable as long as"
+      info "FORSCAN_MAC and FORSCAN_HOSTNAME stay unchanged"
+    else
+      warn "no Hardware ID recorded yet - start FORScan once with './mac/fsmac run'"
+    fi
+    echo
+    if [ -d "$LICENSE_DIR" ] && [ -n "$(ls -A "$LICENSE_DIR" 2>/dev/null)" ]; then
+      info "staged in ./shared/license (drive L: inside FORScan):"
+      ls -lh "$LICENSE_DIR" | tail -n +2 | sed 's/^/    /'
+    else
+      info "nothing staged yet:  ./mac/fsmac license ~/Downloads/<your-key-file>"
+    fi
+    echo
+    info "then in FORScan: Load license key -> drive L: -> pick the file"
+    return 0
+  fi
+
+  [ -f "$src" ] || die "no such file: $src"
+  mkdir -p "$LICENSE_DIR" || die "could not create $LICENSE_DIR"
+  dest="$LICENSE_DIR/$(basename "$src")"
+  cp "$src" "$dest" || die "copy failed"
+  chmod 600 "$dest"          # it is a paid licence, not world-readable material
+  info "staged $(basename "$src") ($(du -h "$dest" | cut -f1)) in ./shared/license"
+
+  if docker ps --filter "name=^${CONTAINER}$" --filter status=running -q 2>/dev/null | grep -q .; then
+    info "visible now in FORScan: Load license key -> drive L: -> $(basename "$src")"
+  else
+    info "start FORScan ('./mac/fsmac run'), then: Load license key -> drive L:"
   fi
 }
 
 cmd_shell() {
   need_docker
   ensure_network
+  # No pinned MAC/hostname - same collision reasoning as selftest.
   docker run --rm -it --platform linux/amd64 \
     --network "$NETWORK" \
     --cap-drop=ALL --security-opt=no-new-privileges:true \
@@ -620,6 +689,7 @@ case "${1:-}" in
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
   doctor) cmd_doctor ;; logs) cmd_logs ;; test) cmd_test "${2:-}" ;;
   fslog) shift; cmd_fslog "$@" ;;
+  license) cmd_license "${2:-}" ;;
   resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;

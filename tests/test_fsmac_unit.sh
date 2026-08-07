@@ -160,6 +160,27 @@ FSLOG="$TMP/does-not-exist.log"
 check "missing log rejected" "$?" "1"
 
 echo
+echo "license"
+# Both globals are reassigned so nothing touches the real shared/license.
+LICENSE_DIR="$TMP/license"
+FSLOG="$TMP/FORScan.log"
+printf 'x [GUI Main Window] Hardware Id: uMmb+bE2PgLvozna\r\n' > "$FSLOG"
+
+out=$( (cmd_license) 2>&1 | head -1)
+check "hardware ID read from the log" "${out##*==> }" "uMmb+bE2PgLvozna  <- FORScan's Hardware ID (from its log)"
+# The log is CRLF; a stray \r here would silently break any comparison against
+# the ID the user pastes into forscan.org.
+case "$out" in *$'\r'*) bad "hardware ID still carries a CR" ;; *) ok "hardware ID has no trailing CR" ;; esac
+
+printf 'a real key would go here\n' > "$TMP/my.key"
+( cmd_license "$TMP/my.key" ) >/dev/null 2>&1
+check "key staged" "$([ -f "$LICENSE_DIR/my.key" ] && echo yes || echo no)" "yes"
+check "staged key is not world-readable" "$(stat -f%Lp "$LICENSE_DIR/my.key" 2>/dev/null)" "600"
+
+( cmd_license "$TMP/nope.key" ) >/dev/null 2>&1
+check "missing source rejected" "$?" "1"
+
+echo
 echo "version sort (2.3.9 must not beat 2.3.71)"
 newest=$(printf 'FORScanSetup2.3.9.release.exe\nFORScanSetup2.3.71.release.exe\nFORScanSetup2.3.65.release.exe\n' \
   | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \

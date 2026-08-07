@@ -108,6 +108,7 @@ provided you exit cleanly (see the warning above).
 | `test [--unit]` | run the test suite against a simulated adapter — no hardware needed |
 | `logs` / `status` | follow the container log / show current state |
 | `fslog [-f] [-a] [N]` | FORScan's **own** log — why it did or did not connect |
+| `license [file]` | show the Hardware ID / stage a licence key for `Load license key` |
 | `shell` | bash inside the container, for debugging |
 | `winecfg` | wine settings GUI — **kills any running container** |
 | `clean` | remove container + image. **Keeps** the wine volume and your licence |
@@ -303,6 +304,40 @@ Work down this list — the bridge is rarely the problem once `selftest` passes:
 | `selftest` says "got data but no ELM327 banner" | baud mismatch — re-run `./mac/fsmac probe` |
 | Nothing at all after unplugging/replugging | the device node changed; restart the bridge |
 
+## Licence key
+
+> **Read this before you buy an Extended licence.** FORScan binds the licence to a
+> **Hardware ID**, and that ID is derived from the machine's MAC address and computer
+> name — both of which Docker randomises on every `docker run`. This setup produced a
+> **different Hardware ID on each of its first 14 launches**; a licence bought against
+> any one of them would have been dead by the next start.
+>
+> `mac/fsmac` now pins both (`FORSCAN_MAC`, `FORSCAN_HOSTNAME`), which makes the ID
+> stable — verified across two freshly created containers. **Do not change those two
+> values after activating**, and note that the wine volume must survive too: `purge`
+> destroys it, licence included.
+
+```bash
+./mac/fsmac license                          # show the Hardware ID + what is staged
+./mac/fsmac license ~/Downloads/<key-file>   # stage the key
+```
+
+Then in FORScan: **Load license key → drive L: → your file**.
+
+The `license` command copies the key into `shared/license/`, which the entrypoint maps
+to wine **drive `L:`**. That mapping is the point: without it the folder is only
+reachable as `Z:\home\forscan\FORScan\license\...`, six levels down the drive that
+maps the whole container filesystem. There's also a `License` shortcut on the wine
+desktop if the dialog opens in the user profile rather than at the drive list.
+
+You can equally just drop the file into `shared/license/` in Finder — same folder,
+same `L:` drive. The command exists because it also prints the Hardware ID (read out
+of the log, so no squinting at the GUI or fighting the VNC clipboard) and sets mode
+`600` on the key.
+
+`shared/license/` is gitignored. This repo is public and that key is paid, personal,
+and bound to your hardware — keep it out of commits.
+
 ### Backing up
 
 `purge`, a Docker factory reset, or a lost volume takes your **paid licence key**
@@ -412,6 +447,10 @@ The container tests also assert the noVNC origin lock in both directions — a f
   than interleaving bytes onto a live bus
 - The whole chain still works with `--cap-drop=ALL` and no-new-privileges: wine
   starts, FORScan renders, and COM1 returns the adapter banner
+- **Hardware ID is now stable** — 14 unique IDs across the first 14 launches, then
+  1 across 2 freshly created containers once the MAC and hostname were pinned
+- Wine enumerates the licence drop as a real drive: `dir L:\` inside the container
+  lists the staged file
 
 Not yet verified: **a live vehicle** — module scan, DTC read, live data. Everything
 up to and including the adapter is proven.
@@ -426,6 +465,7 @@ up to and including the adapter is proven.
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
 | `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
+| `shared/license/` | drop the licence key here — appears as drive `L:` (gitignored) |
 | `mac/forscan-installers.manifest` | known-good installer checksums |
 | `tests/elm327_sim.py` | ELM327 stand-in (TCP or PTY) so tests need no hardware |
 | `tests/run.sh` | syntax + shellcheck + unit + container tests |

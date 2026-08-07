@@ -11,6 +11,11 @@ cache/
 # volume into the bind mount so they are readable from the Mac ('fsmac fslog').
 shared/logs/
 
+# Your FORScan licence key. Paid, bound to your Hardware ID, and this repo is
+# public - it must never be committed. The whole directory is ignored rather
+# than a pattern, because the key's filename is whatever forscan.org gave you.
+shared/license/
+
 # Local tooling scratch
 .omc/
 __pycache__/
