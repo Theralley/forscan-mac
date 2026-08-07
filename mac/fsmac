@@ -406,7 +406,17 @@ cmd_status() {
   fi
 }
 
-cmd_stop()  { docker rm -f "$CONTAINER" >/dev/null 2>&1; info "stopped"; }
+# Graceful: SIGKILL would discard FORScan's unsaved settings (connection config,
+# licence key, profiles). Give it 30s to shut down and flush to the volume.
+cmd_stop() {
+  need_docker
+  if docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+    info "stopping FORScan cleanly (up to 30s so it can save settings)..."
+    docker stop -t 30 "$CONTAINER" >/dev/null 2>&1
+  fi
+  docker rm -f "$CONTAINER" >/dev/null 2>&1
+  info "stopped"
+}
 cmd_clean() { cmd_stop; docker rmi -f "$IMAGE" >/dev/null 2>&1; info "image removed (wine volume kept)"; }
 cmd_purge() {
   cmd_clean

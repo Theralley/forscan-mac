@@ -87,7 +87,17 @@ if [ -n "${OBD_HOST:-}" ]; then
   done
   if [ -e /home/forscan/com1 ]; then
     ln -sf /home/forscan/com1 "$WINEPREFIX/dosdevices/com1"
-    log "COM1 -> ${OBD_HOST}:${OBD_PORT} ready"
+
+    # The dosdevices symlink alone only lets an app OPEN "COM1" by name. Wine
+    # populates HARDWARE\DEVICEMAP\SERIALCOMM - which is what apps enumerate to
+    # build a port list - from HKLM\Software\Wine\Ports, and that key starts
+    # empty. Without this, FORScan's COM port dropdown has nothing in it.
+    wine reg add 'HKLM\Software\Wine\Ports' /v COM1 /d '/home/forscan/com1' /f \
+      >/dev/null 2>&1
+    # The key is only read when a wineserver starts, so recycle it before launch.
+    wineserver -k >/dev/null 2>&1 || true
+
+    log "COM1 -> ${OBD_HOST}:${OBD_PORT} ready (registered with wine)"
   else
     log "WARN: serial bridge did not come up; FORScan will see no adapter"
   fi
@@ -118,7 +128,14 @@ case "$MODE" in
   run)
     [ -f "$FORSCAN_EXE" ] || { log "FATAL: FORScan not installed - run 'install' first"; exit 1; }
     log "launching FORScan - connect a VNC client to 127.0.0.1:5900"
-    wine "$FORSCAN_EXE"
+    # Run in the background and forward SIGTERM, so `docker stop` gives FORScan a
+    # chance to write its settings. A hard kill loses the connection config, the
+    # licence key and any profiles - they are only flushed on a clean exit.
+    wine "$FORSCAN_EXE" &
+    WINE_PID=$!
+    trap 'log "stopping FORScan cleanly..."; kill -TERM "$WINE_PID" 2>/dev/null; wait "$WINE_PID" 2>/dev/null' TERM INT
+    wait "$WINE_PID"
+    log "FORScan exited - settings saved to the wine volume"
     ;;
   winecfg)
     log "launching winecfg - connect a VNC client to 127.0.0.1:5900"
