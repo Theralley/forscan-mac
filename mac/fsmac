@@ -56,6 +56,16 @@ need_docker() {
   docker info >/dev/null 2>&1 || die "Docker Desktop is not running. Start it first."
 }
 
+# Every spelling of "this machine" a browser might put in Origin. websockify's
+# ExpectOrigin is an exact match against this whitespace-separated list, so a
+# missing entry means the noVNC page loads and then hangs at "connecting" - the
+# worst kind of failure, because nothing says why. http://localhost:PORT is the
+# one people actually type.
+novnc_origins() {
+  printf 'http://127.0.0.1:%s http://localhost:%s http://[::1]:%s' \
+    "$NOVNC_PORT" "$NOVNC_PORT" "$NOVNC_PORT"
+}
+
 # A dedicated bridge network keeps the VNC/noVNC ports out of reach of every other
 # container on the machine. On the default bridge they are reachable at the
 # container IP, which bypasses the 127.0.0.1 host publish entirely.
@@ -322,7 +332,7 @@ cmd_run() {
     --cap-drop=ALL --security-opt=no-new-privileges:true \
     --pids-limit=512 --memory=4g \
     -e MODE=run -e GEOMETRY="$GEOMETRY" \
-    -e NOVNC_ORIGIN="http://127.0.0.1:$NOVNC_PORT" \
+    -e NOVNC_ORIGIN="$(novnc_origins)" \
     "${obd_args[@]}" \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
@@ -474,7 +484,7 @@ cmd_winecfg() {
     --network "$NETWORK" \
     --cap-drop=ALL --security-opt=no-new-privileges:true \
     -e MODE=winecfg -e GEOMETRY="$GEOMETRY" \
-    -e NOVNC_ORIGIN="http://127.0.0.1:$NOVNC_PORT" \
+    -e NOVNC_ORIGIN="$(novnc_origins)" \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \

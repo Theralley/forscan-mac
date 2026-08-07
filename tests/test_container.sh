@@ -72,7 +72,8 @@ echo "noVNC origin lock"
 docker run -d --name "$CONTAINER" --platform linux/amd64 \
   --network "$NETWORK" \
   --cap-drop=ALL --security-opt=no-new-privileges:true \
-  -e MODE=winecfg -e NOVNC_ORIGIN="http://127.0.0.1:6099" \
+  -e MODE=winecfg \
+  -e NOVNC_ORIGIN="http://127.0.0.1:6099 http://localhost:6099 http://[::1]:6099" \
   -p 127.0.0.1:6099:6080 "$IMAGE" >/dev/null 2>&1
 for _ in $(seq 1 40); do
   curl -s -o /dev/null http://127.0.0.1:6099/vnc.html && break
@@ -83,17 +84,21 @@ handshake() {
   printf 'GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:6099\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\nOrigin: %s\r\n\r\n' "$1" \
     | nc -w 3 127.0.0.1 6099 | head -1
 }
-evil=$(handshake "http://evil.example.com")
-good=$(handshake "http://127.0.0.1:6099")
+expect() {
+  local label="$1" want="$2" got="$3"
+  case "$got" in
+    *"$want"*) ok "$label" ;;
+    *)         bad "$label (wanted $want, got: ${got:-no response})" ;;
+  esac
+}
 
-case "$evil" in
-  *403*) ok "cross-origin WebSocket rejected" ;;
-  *)     bad "cross-origin WebSocket NOT rejected (got: ${evil:-no response})" ;;
-esac
-case "$good" in
-  *101*) ok "same-origin WebSocket accepted" ;;
-  *)     bad "same-origin WebSocket broken (got: ${good:-no response})" ;;
-esac
+expect "cross-origin rejected"        403 "$(handshake 'http://evil.example.com')"
+expect "missing Origin rejected"      403 "$(printf 'GET /websockify HTTP/1.1\r\nHost: 127.0.0.1:6099\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n' | nc -w 3 127.0.0.1 6099 | head -1)"
+# All three spellings must work, or the page loads and then hangs at
+# "connecting" with nothing in the UI to explain why.
+expect "127.0.0.1 origin accepted"    101 "$(handshake 'http://127.0.0.1:6099')"
+expect "localhost origin accepted"    101 "$(handshake 'http://localhost:6099')"
+expect "[::1] origin accepted"        101 "$(handshake 'http://[::1]:6099')"
 
 echo
 echo "----------------------------------------"

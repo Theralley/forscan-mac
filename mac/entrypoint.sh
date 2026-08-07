@@ -69,11 +69,19 @@ if [ -d /usr/share/novnc ]; then
   # Listens on 0.0.0.0 because Docker publishes to the container IP - binding the
   # container's loopback would break the published port. Cross-container reach is
   # handled by putting this on its own network (see fsmac cmd_run).
+  #
+  # ExpectOrigin does an exact string match against a whitespace-separated list
+  # (websockify splits --auth-source), so the list has to name every spelling of
+  # "this machine" a browser might send. Miss one and the page loads fine but the
+  # WebSocket 403s, which presents as "connecting..." forever rather than as an
+  # error anyone can act on. This is not a weakening: localhost and 127.0.0.1 are
+  # the same origin to the user, and evil.example.com still matches nothing.
+  NOVNC_ORIGIN="${NOVNC_ORIGIN:-http://127.0.0.1:6081 http://localhost:6081 http://[::1]:6081}"
   websockify --web /usr/share/novnc \
     --auth-plugin ExpectOrigin \
-    --auth-source "${NOVNC_ORIGIN:-http://127.0.0.1:6081}" \
+    --auth-source "$NOVNC_ORIGIN" \
     6080 127.0.0.1:5900 >/dev/null 2>&1 &
-  log "noVNC (browser) on :6080, origin-locked to ${NOVNC_ORIGIN:-http://127.0.0.1:6081}"
+  log "noVNC (browser) on :6080, origin-locked to: $NOVNC_ORIGIN"
 fi
 
 # ------------------------------------------------------------ wine prefix ---

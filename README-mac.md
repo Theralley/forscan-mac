@@ -305,9 +305,13 @@ CAN bus, so the boundaries are worth stating plainly.
 the same-origin policy does not apply to WebSockets, so *any* page in *any* open
 browser tab could connect to `ws://127.0.0.1:6081/websockify` and speak raw RFB —
 driving FORScan, with `COM1` wired to the vehicle. websockify therefore runs with
-`--auth-plugin ExpectOrigin`; a handshake carrying a foreign `Origin` is answered
-`403 Invalid Origin`. Change the published port with `NOVNC_PORT` and the expected
-origin follows automatically.
+`--auth-plugin ExpectOrigin`; a handshake carrying a foreign `Origin`, or none at all,
+is answered `403 Invalid Origin`.
+
+The allowlist covers `http://127.0.0.1:PORT`, `http://localhost:PORT` and
+`http://[::1]:PORT` — all three, because `ExpectOrigin` is an exact string match and a
+missing spelling makes the page load and then sit at "connecting" forever with nothing
+in the UI to say why. Change the published port with `NOVNC_PORT` and the list follows.
 
 **The container runs unprivileged**: `--cap-drop=ALL`,
 `--security-opt=no-new-privileges`, `--pids-limit=512`, `--memory=4g`, on a dedicated
