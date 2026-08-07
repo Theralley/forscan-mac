@@ -12,6 +12,20 @@ the full chain** (macOS serial → socat → TCP → Docker → wine `COM1`). St
 a live vehicle on the other end — modules, DTCs and live data. Treat it as
 experimental.
 
+What the `mac/` tooling adds beyond "it starts":
+
+- **Latest-version resolution** from forscan.org, resumable downloads, and installer
+  checksums — upstream pins a stale 2.3.65 URL
+- **Browser or native VNC access**, with live resolution changes for large displays
+- **`fsmac fslog`** — FORScan's own log on the host, filtered; it answers "why did it
+  not connect?" far better than the GUI does
+- **A stable Hardware ID.** Docker randomises the MAC and hostname on every run, which
+  made FORScan report a different ID on all of its first 14 launches — an Extended
+  licence bought against one would have died on the next start. Both are now pinned
+- **`Load license key` reads your Mac's Downloads folder directly** (mounted read-only
+  as drive `D:`), so there is no copy-it-somewhere-first step
+- **A test suite that needs no adapter and no car** — `./mac/fsmac test`
+
 Upstream's Linux setup does not work as-is on a Mac: the host is arm64, there is no
 X11 socket to forward, and Docker Desktop has no USB passthrough. `Dockerfile.mac`
 and `mac/` handle all three. **The original Linux files are untouched**, so this fork

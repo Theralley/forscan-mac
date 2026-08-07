@@ -69,25 +69,55 @@ And in your original terminal:
 
 Browser alternative to `vnc`: <http://127.0.0.1:6081/vnc.html>
 
+Two things you will want within the first ten minutes:
+
+```bash
+./mac/fsmac fslog -f   # FORScan's own log - why it did or did not connect
+./mac/fsmac license    # the Hardware ID a licence would be bound to
+```
+
+**Buying an Extended licence?** Read [Licence key](#licence-key) first — the ID it
+binds to is derived from the container's MAC and hostname, and this setup had to pin
+both to stop it changing on every launch. `Load license key` reads straight from your
+Mac's Downloads folder (drive `D:`).
+
 > ⚠️ **`run`, `install` and `winecfg` each kill any running container first.**
 > Do not run `./mac/fsmac run` while FORScan is already up — you will lose
 > anything it has not yet saved. To shut down, either close FORScan's own window
 > or use `./mac/fsmac stop`, which gives it 30 seconds to flush settings to disk.
 
-### First thing FORScan will do wrong
+### What happens when you press Connect
 
-**FORScan ships configured for a WiFi adapter and will ignore COM1 entirely.** You
-will see this in its Log tab:
+FORScan ships configured for a WiFi adapter, so the first thing you see is:
 
 ```
 Checking WiFi...
 No adapter found. Please check connection and try again
 ```
 
-That message means *"you have not switched the connection type yet"* — not that
-your bridge is broken. Fix it inside FORScan: open its settings, set
-**connection type = COM**, **port = COM1**, then reconnect. The setting persists,
-provided you exit cleanly (see the warning above).
+**Do not chase this — it is not the failure.** FORScan tries WiFi, gives up after
+about five seconds, then falls back to COM1 by itself and finds the adapter. Straight
+from its own log:
+
+```
+10:01:47.292 [Ford Vehicle] No ELM on IP 0A00A8C0, port 35000   ← WiFi gave up
+10:01:47.297 [Ford Vehicle] Trying COM1, device \Device\Serial0
+10:01:47.691 [Comm Adapter] ELM327 detected!
+10:01:47.754 [Ford Vehicle] Adapter found on COM1, 115200 bps
+10:01:49.102 [Ford Vehicle] Unable to find PCM                  ← the actual problem
+```
+
+Setting **connection type = COM**, **port = COM1** in FORScan's settings is still
+worth doing — it skips the pointless five-second timeout — but it is a convenience,
+not a fix. The setting persists provided you exit cleanly (see the warning above).
+
+The line that matters is the one *after* `Adapter found on COM1`. If it says
+`Unable to find PCM`, the adapter is fine and the **car** is not answering: ignition
+off, adapter not seated in the OBD port, or the HS-CAN/MS-CAN switch in the wrong
+position.
+
+`./mac/fsmac fslog -f` shows all of this live while you work — see
+[Read the log before you read the screen](#read-the-log-before-you-read-the-screen).
 
 ## Command reference
 
