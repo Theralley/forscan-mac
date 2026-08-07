@@ -27,6 +27,7 @@ set -uo pipefail
 IMAGE=forscan:mac
 VOLUME=forscan-wine
 CONTAINER=forscan-mac
+NETWORK=forscan-net
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VNC_PORT="${VNC_PORT:-5901}"
 # Startup desktop size. Change it live from the VNC client, or with
@@ -47,9 +48,22 @@ cd "$REPO_DIR" || { echo "error: cannot enter $REPO_DIR" >&2; exit 1; }
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
+warn() { echo "warning: $*" >&2; }
+err()  { echo "error: $*" >&2; }
 
 need_docker() {
   docker info >/dev/null 2>&1 || die "Docker Desktop is not running. Start it first."
+}
+
+# A dedicated bridge network keeps the VNC/noVNC ports out of reach of every other
+# container on the machine. On the default bridge they are reachable at the
+# container IP, which bypasses the 127.0.0.1 host publish entirely.
+ensure_network() {
+  docker network inspect "$NETWORK" >/dev/null 2>&1 && return 0
+  docker network create --driver bridge \
+    -o com.docker.network.bridge.enable_icc=false "$NETWORK" >/dev/null 2>&1 \
+    || die "could not create docker network '$NETWORK'"
+  info "created isolated network '$NETWORK'"
 }
 
 # Detect whether OUR serial bridge is up, so we only wire COM1 when it is real.
@@ -62,19 +76,46 @@ BRIDGE_DEV=""
 bridge_up() {
   [ -f "$BRIDGE_STATE" ] || return 1
   BRIDGE_PID=""; BRIDGE_PORT=""; BRIDGE_DEV=""; BRIDGE_BAUD=""
-  # shellcheck source=/dev/null  # written by mac/obd-bridge.sh at run time
-  . "$BRIDGE_STATE"
-  [ -n "$BRIDGE_PID" ] || return 1
+
+  # PARSED, never sourced. `.` executes the file as bash, so the state file is
+  # code, not data - and `.gitignore` does not protect against a file that is
+  # already tracked. Anyone cloning a fork that committed .obd-bridge.state would
+  # execute it on their first `fsmac status`. Unknown keys reject the whole file.
+  local line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    key="${line%%=*}"; val="${line#*=}"
+    case "$key" in
+      BRIDGE_PID|BRIDGE_PORT|BRIDGE_BAUD)
+        case "$val" in ''|*[!0-9]*) return 1 ;; esac ;;
+      BRIDGE_DEV)
+        case "$val" in /dev/*) ;; *) return 1 ;; esac
+        case "$val" in *[!A-Za-z0-9./_-]*) return 1 ;; esac ;;
+      *) return 1 ;;
+    esac
+    case "$key" in
+      BRIDGE_PID)  BRIDGE_PID="$val" ;;
+      BRIDGE_PORT) BRIDGE_PORT="$val" ;;
+      BRIDGE_BAUD) BRIDGE_BAUD="$val" ;;
+      BRIDGE_DEV)  BRIDGE_DEV="$val" ;;
+    esac
+  done < "$BRIDGE_STATE"
+
+  [ -n "$BRIDGE_PID" ] && [ -n "$BRIDGE_PORT" ] || return 1
   kill -0 "$BRIDGE_PID" 2>/dev/null || return 1     # stale file, bridge died
-  # kill -0 only proves *something* owns that pid. After a reboot or a kill -9
-  # the state file survives, and a recycled pid would pass - which is the AirPlay
-  # "bridged to the wrong thing" bug all over again, just on 7799.
-  ps -p "$BRIDGE_PID" -o comm= 2>/dev/null | grep -q socat || return 1
   # socat with fork opens the serial device per CONNECTION, not at startup, so an
   # unplugged adapter leaves the listener happily accepting while every child dies.
   [ -n "$BRIDGE_DEV" ] && [ -e "$BRIDGE_DEV" ] || return 1
-  [ -n "$BRIDGE_PORT" ] || return 1
-  nc -z 127.0.0.1 "$BRIDGE_PORT" >/dev/null 2>&1 || return 1
+
+  # NON-CONNECTING liveness check. `nc -z` completes a real TCP connect, and the
+  # bridge forks a child per connection onto a FILE: address - FILE: is not a
+  # multiplexer, so each child opens the SAME tty. Probing with nc while FORScan
+  # was mid-write put two writers on one ELM327 stream, i.e. `fsmac status` could
+  # corrupt traffic to a vehicle. This also proves the pid owns that listener,
+  # which kill -0 alone does not (pids get reused).
+  lsof -nP -a -p "$BRIDGE_PID" -iTCP@127.0.0.1:"$BRIDGE_PORT" -sTCP:LISTEN \
+    >/dev/null 2>&1 || return 1
+
   OBD_PORT="$BRIDGE_PORT"
   return 0
 }
@@ -89,8 +130,13 @@ cmd_build() {
 
 # Scrape download.html for the newest release. Sorted numerically rather than
 # lexically so 2.3.9 does not beat 2.3.71.
+# --proto/--proto-redir on every call: -L will otherwise happily follow a
+# redirect from https to plain http, which is exactly how you end up executing
+# an installer someone on the path handed you.
+CURL_PROTO=(--proto '=https' --proto-redir '=https')
+
 latest_version() {
-  curl -sL --max-time 60 "$FORSCAN_URL_BASE/download.html" \
+  curl -sL "${CURL_PROTO[@]}" --max-time 60 "$FORSCAN_URL_BASE/download.html" \
     | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \
     | sed -E 's/FORScanSetup(.*)\.release\.exe/\1/I' \
     | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1
@@ -110,6 +156,42 @@ verify_installer() {
   esac
 }
 
+# Trust-on-first-use ledger. forscan.org ships no checksums, so the best we can
+# do is refuse to quietly accept different bytes under a version number that was
+# already verified. Prints "<sha256> <size>" for a known version, nothing for an
+# unknown one.
+MANIFEST="$REPO_DIR/mac/forscan-installers.manifest"
+manifest_entry() {
+  [ -f "$MANIFEST" ] || return 0
+  awk -v v="$1" '$1==v && $1 !~ /^#/ {print $2, $3; exit}' "$MANIFEST"
+}
+
+# Returns 0 when the file matches the ledger OR the version is not in it (with a
+# note), 1 only on a real mismatch.
+check_manifest() {
+  local ver="$1" f="$2" entry want_sha want_size got_sha got_size
+  entry=$(manifest_entry "$ver")
+  got_sha=$(shasum -a 256 "$f" | awk '{print $1}')
+  got_size=$(stat -f%z "$f" 2>/dev/null || echo 0)
+  if [ -z "$entry" ]; then
+    warn "v$ver is not in the checksum ledger yet - nothing to compare against."
+    warn "  sha256 $got_sha  ($got_size bytes)"
+    warn "  If you trust this download, add that line to mac/forscan-installers.manifest"
+    return 0
+  fi
+  want_sha=${entry%% *}; want_size=${entry##* }
+  if [ "$got_sha" = "$want_sha" ] && [ "$got_size" = "$want_size" ]; then
+    info "checksum OK (matches the ledger entry for v$ver)"
+    return 0
+  fi
+  err "CHECKSUM MISMATCH for v$ver"
+  err "  expected sha256 $want_sha  ($want_size bytes)"
+  err "  got      sha256 $got_sha  ($got_size bytes)"
+  err "Either forscan.org re-cut this release under the same version number, or"
+  err "you are not talking to forscan.org. Do not install this until you know which."
+  return 1
+}
+
 cmd_fetch() {
   local want="${1:-latest}" ver url expected part
   mkdir -p cache
@@ -125,11 +207,13 @@ cmd_fetch() {
 
   url="$FORSCAN_URL_BASE/download/FORScanSetup${ver}.release.exe"
   # Grab Content-Length up front so we can tell complete from truncated.
-  expected=$(curl -sIL --max-time 60 "$url" \
+  expected=$(curl -sIL "${CURL_PROTO[@]}" --max-time 60 "$url" \
              | awk 'tolower($1)=="content-length:"{print $2}' | tr -d '\r' | tail -1)
 
   if [ "$(cat cache/.fetched-version 2>/dev/null)" = "$ver" ] \
      && verify_installer cache/forscan_setup.exe "$expected"; then
+    check_manifest "$ver" cache/forscan_setup.exe \
+      || die "cached installer does not match the ledger - delete cache/ and re-fetch"
     info "v$ver already downloaded and intact - skipping download"
     return 0
   fi
@@ -139,7 +223,7 @@ cmd_fetch() {
   # and per-version naming keeps -C - from resuming into the wrong release.
   part="cache/forscan_setup.${ver}.exe.part"
   info "downloading $url"
-  curl -L --fail --no-progress-meter -C - \
+  curl -L --fail --no-progress-meter -C - "${CURL_PROTO[@]}" \
        --retry 5 --retry-delay 5 --retry-connrefused \
        --connect-timeout 30 --max-time 3600 \
        --speed-limit 2048 --speed-time 60 \
@@ -148,6 +232,10 @@ cmd_fetch() {
 
   verify_installer "$part" "$expected" \
     || die "incomplete download: got $(stat -f%z "$part" 2>/dev/null || echo 0) bytes, expected ${expected:-unknown} - re-run to resume"
+
+  # Checked BEFORE promoting to forscan_setup.exe, so a mismatched file never
+  # becomes the thing `fsmac install` runs.
+  check_manifest "$ver" "$part" || die "refusing to install v$ver (kept at $part for inspection)"
 
   mv "$part" cache/forscan_setup.exe
   echo "$ver" > cache/.fetched-version
@@ -208,17 +296,33 @@ cmd_install() {
 cmd_run() {
   need_docker
   docker rm -f "$CONTAINER" >/dev/null 2>&1
-  local obd=""
+  # An ARRAY, not a string. This was an unquoted "$obd" expansion carrying a value
+  # that originates in .obd-bridge.state - so a port field containing spaces could
+  # inject extra `docker run` flags, and it sits in the option position before the
+  # image name. `-v /:/hostfs` there is a full host filesystem mount.
+  local obd_args=()
   if bridge_up; then
-    obd="-e OBD_HOST=host.docker.internal -e OBD_PORT=$OBD_PORT"
+    obd_args=(-e OBD_HOST=host.docker.internal -e "OBD_PORT=$OBD_PORT")
     info "OBD bridge up ($BRIDGE_DEV on 127.0.0.1:$OBD_PORT) - wiring it to COM1"
   else
     info "no OBD bridge running - starting WITHOUT an adapter"
     info "  (run ./mac/obd-bridge.sh in another terminal first for a real connection)"
   fi
-  # Ports bound to 127.0.0.1 only - never expose the VNC session to the LAN.
+
+  ensure_network
+
+  # Ports publish to 127.0.0.1 only, so the LAN cannot reach them. That is NOT
+  # sufficient on its own: Docker publishes to the CONTAINER's ip, so any other
+  # container on a shared network could otherwise reach 5900/6080 directly -
+  # hence the dedicated network above. The browser vector is closed separately by
+  # websockify's ExpectOrigin check in the entrypoint.
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
-    -e MODE=run -e GEOMETRY="$GEOMETRY" $obd \
+    --network "$NETWORK" \
+    --cap-drop=ALL --security-opt=no-new-privileges:true \
+    --pids-limit=512 --memory=4g \
+    -e MODE=run -e GEOMETRY="$GEOMETRY" \
+    -e NOVNC_ORIGIN="http://127.0.0.1:$NOVNC_PORT" \
+    "${obd_args[@]}" \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \
@@ -364,8 +468,12 @@ cmd_doctor() {
 cmd_winecfg() {
   need_docker
   docker rm -f "$CONTAINER" >/dev/null 2>&1
+  ensure_network
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
+    --network "$NETWORK" \
+    --cap-drop=ALL --security-opt=no-new-privileges:true \
     -e MODE=winecfg -e GEOMETRY="$GEOMETRY" \
+    -e NOVNC_ORIGIN="http://127.0.0.1:$NOVNC_PORT" \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \
@@ -427,7 +535,12 @@ cmd_stop() {
   docker rm -f "$CONTAINER" >/dev/null 2>&1
   info "stopped"
 }
-cmd_clean() { cmd_stop; docker rmi -f "$IMAGE" >/dev/null 2>&1; info "image removed (wine volume kept)"; }
+cmd_clean() {
+  cmd_stop
+  docker rmi -f "$IMAGE" >/dev/null 2>&1
+  docker network rm "$NETWORK" >/dev/null 2>&1   # do not leak networks; the pool is finite
+  info "image removed (wine volume kept)"
+}
 cmd_purge() {
   cmd_clean
   docker volume rm -f "$VOLUME" >/dev/null 2>&1

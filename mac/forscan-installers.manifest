@@ -1,0 +1,17 @@
+# Known-good FORScan installers.
+#
+# forscan.org publishes no checksums, so this is a trust-on-first-use ledger:
+# whatever `./mac/fsmac fetch` downloaded once, recorded here, and refuses to
+# silently accept a different file for afterwards. It does NOT prove the bytes
+# are what FORScan's authors built - only that today's download matches the one
+# that was verified working on the date below.
+#
+# A mismatch means one of two things: forscan.org re-cut the release under the
+# same version number, or you are not talking to forscan.org. Do not install
+# past a mismatch without working out which.
+#
+# Format:  <version>  <sha256>  <size-in-bytes>
+# Add a line with:  ./mac/fsmac fetch <ver> && shasum -a 256 cache/forscan_setup.exe
+
+# Verified 2026-08-06 - installed and run under wine32 on macOS 15 (Apple Silicon).
+2.3.71  f5046e612851369979f60d74101762aead7afa8cf62e37e3e82d3b581458e4d6  48178528

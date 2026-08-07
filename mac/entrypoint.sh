@@ -33,6 +33,10 @@ mkdir -p /tmp/.X11-unix 2>/dev/null || true
 # noVNC's "Remote Resizing" drives). Binds inside the container only; the host
 # publishes it on 127.0.0.1.
 log "starting Xvnc on ${DISPLAY} (${GEOMETRY})"
+# NB: deliberately NOT -localhost yes. Docker publishes ports to the container's
+# IP, so binding to the container's loopback would break `fsmac vnc` entirely.
+# Reachability from other containers is handled at the network layer instead -
+# fsmac puts this on its own bridge network (see cmd_run).
 Xvnc "$DISPLAY" \
   -geometry "$GEOMETRY" -depth 24 \
   -rfbport 5900 -SecurityTypes None -AlwaysShared \
@@ -55,8 +59,21 @@ openbox >/tmp/openbox.log 2>&1 &
 log "openbox window manager started"
 
 if [ -d /usr/share/novnc ]; then
-  websockify --web /usr/share/novnc 6080 localhost:5900 >/dev/null 2>&1 &
-  log "noVNC (browser) listening on :6080"
+  # --auth-plugin ExpectOrigin is NOT optional here. Same-origin policy does not
+  # apply to WebSockets: the browser will happily send the connection and the
+  # server must reject it. Without this, any page in any open tab can do
+  #   new WebSocket("ws://127.0.0.1:6081/websockify")
+  # and speak raw RFB to a passwordless VNC server driving FORScan - with COM1
+  # wired to a vehicle's CAN bus. Verified: a handshake carrying
+  # `Origin: http://evil.example.com` was answered with 101 Switching Protocols.
+  # Listens on 0.0.0.0 because Docker publishes to the container IP - binding the
+  # container's loopback would break the published port. Cross-container reach is
+  # handled by putting this on its own network (see fsmac cmd_run).
+  websockify --web /usr/share/novnc \
+    --auth-plugin ExpectOrigin \
+    --auth-source "${NOVNC_ORIGIN:-http://127.0.0.1:6081}" \
+    6080 127.0.0.1:5900 >/dev/null 2>&1 &
+  log "noVNC (browser) on :6080, origin-locked to ${NOVNC_ORIGIN:-http://127.0.0.1:6081}"
 fi
 
 # ------------------------------------------------------------ wine prefix ---

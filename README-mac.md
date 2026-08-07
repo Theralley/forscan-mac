@@ -103,7 +103,7 @@ provided you exit cleanly (see the warning above).
 | `stop` | graceful shutdown, 30s for FORScan to save settings |
 | `vnc` | open macOS Screen Sharing at the session |
 | `resize WxH` / `resolutions` | change desktop resolution live |
-| `detect` / `probe` | identify adapters / find the working baud rate |
+| `detect` / `probe` | identify adapters / find the working baud rate (**stop the bridge first** — `probe` claims the device exclusively) |
 | `selftest` | talk ELM327 over COM1 from inside the container |
 | `logs` / `status` | follow the container log / show current state |
 | `shell` | bash inside the container, for debugging |
@@ -159,6 +159,25 @@ resume (`curl -C -`) instead of restarting — and a failed attempt can never
 overwrite a good cached installer. Re-running `fetch` on an intact cached copy skips
 the download entirely.
 
+### Installer checksums
+
+forscan.org publishes no checksums, so `mac/forscan-installers.manifest` is a
+trust-on-first-use ledger: whatever `fetch` downloaded once and was recorded there,
+it refuses to silently accept different bytes for afterwards.
+
+```
+2.3.71  f5046e612851369979f60d74101762aead7afa8cf62e37e3e82d3b581458e4d6  48178528
+```
+
+The checksum is verified **before** the `.part` file is promoted, so a mismatched
+installer never becomes the thing `install` runs. A version that is not in the ledger
+prints its hash and a note rather than failing — add the line to pin it.
+
+This is not a signature check. It proves today's download matches the one that was
+verified working, nothing more. A mismatch means either forscan.org re-cut the release
+under the same version number, or you are not talking to forscan.org — work out which
+before installing.
+
 ---
 
 ## OBD adapters
@@ -205,6 +224,21 @@ this setup. Three things make it viable:
 automatically — so you only discover the baud once. Override any time with
 `--baud`, or `$OBD_BAUD`. Precedence is `--baud` > `$OBD_BAUD` > `.obd-baud` >
 **38400**.
+
+**One client at a time, by design.** The bridge runs `max-children=1`: a second
+connection waits in the listen backlog instead of opening the same tty. Two clients
+sharing the port would splice their command streams together on a live CAN bus.
+
+`probe` likewise refuses to run while a bridge is serving the same device, and tells
+you to stop it first (`--force` overrides). It checks `.obd-bridge.state` for a live
+pid to decide that — *not* `TIOCEXCL`, which on macOS succeeds even when another
+process already has the device open and so cannot detect a running bridge. `TIOCEXCL`
+is still set once probing starts, to keep later openers out. Order matters: probe,
+then bridge, then run.
+
+`probe` sends `ATZ` (a full adapter reset) only when `ATI` draws no reply at all —
+that fallback is what actually detected the bbfly here. Pass `--no-reset` to suppress
+it if you are probing next to a session you would rather not drop.
 
 `selftest` talks ELM327 directly over `COM1` from inside the container and reports
 the banner — it isolates adapter/baud/bridge problems from FORScan problems.
@@ -261,6 +295,36 @@ to the network.
 
 ---
 
+## Security notes
+
+This stack puts a remote-controllable desktop in front of a serial link to a car's
+CAN bus, so the boundaries are worth stating plainly.
+
+**noVNC is origin-locked.** Binding to `127.0.0.1` is not sufficient on its own:
+the same-origin policy does not apply to WebSockets, so *any* page in *any* open
+browser tab could connect to `ws://127.0.0.1:6081/websockify` and speak raw RFB —
+driving FORScan, with `COM1` wired to the vehicle. websockify therefore runs with
+`--auth-plugin ExpectOrigin`; a handshake carrying a foreign `Origin` is answered
+`403 Invalid Origin`. Change the published port with `NOVNC_PORT` and the expected
+origin follows automatically.
+
+**The container runs unprivileged**: `--cap-drop=ALL`,
+`--security-opt=no-new-privileges`, `--pids-limit=512`, `--memory=4g`, on a dedicated
+bridge network with inter-container communication disabled. It has no USB access and
+no host mounts beyond the wine volume, `shared/`, and the read-only entrypoint.
+
+**Downloads are https-only end to end** — `--proto '=https' --proto-redir '=https'`,
+so `-L` cannot be redirected onto plain http, and the installer is checksum-checked
+against the ledger before it is promoted.
+
+**Known gap: the VNC server itself has no password** (`-SecurityTypes None`). It is
+reachable only from `127.0.0.1:5901`, so this costs you nothing against the network,
+but any local process running as your user can attach to the session. On a
+single-user Mac that is the same trust boundary as your login; on a shared machine,
+treat it as a real exposure and do not leave a session up unattended.
+
+---
+
 ## Verified on this machine
 
 - macOS 26.2, Apple Silicon (arm64), Docker Desktop 4.73.0
@@ -276,6 +340,14 @@ to the network.
   `\Device\Serial0` as COM1, so it appears in FORScan's dropdown
 - Opening a port at a non-standard 500000 baud on macOS succeeds (needed by some
   other adapters, though not this one)
+- **Cross-origin WebSocket to noVNC is rejected** — a handshake with
+  `Origin: http://evil.example.com` gets `403 Invalid Origin`, while
+  `http://127.0.0.1:6081` still gets `101 Switching Protocols`
+- **`max-children=1` serialises bridge clients** — with two clients connected, socat
+  keeps exactly one child; the first gets `ELM327 v1.5`, the second is queued rather
+  than interleaving bytes onto a live bus
+- The whole chain still works with `--cap-drop=ALL` and no-new-privileges: wine
+  starts, FORScan renders, and COM1 returns the adapter banner
 
 Not yet verified: **a live vehicle** — module scan, DTC read, live data. Everything
 up to and including the adapter is proven.
@@ -289,9 +361,11 @@ up to and including the adapter is proven.
 | `mac/entrypoint.sh` | starts X/VNC, wires the serial bridge, runs FORScan |
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
+| `mac/forscan-installers.manifest` | known-good installer checksums |
 
-The upstream `Makefile`, `Dockerfile`, and `*.sh` are untouched — this sits alongside
-them, so the repo still works on Linux.
+The Linux path (`Makefile`, `Dockerfile`, `*.sh`) still works and is left alone, with
+one exception: `fetch.sh` no longer passes `wget --no-check-certificate`, which
+disabled TLS verification on a download whose entire purpose is to be executed.
 
 ---
 
