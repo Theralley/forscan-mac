@@ -11,3 +11,6 @@ cache/
 .omc/
 __pycache__/
 *.pyc
+
+# macOS finder metadata
+.DS_Store
