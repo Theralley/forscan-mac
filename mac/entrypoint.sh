@@ -60,10 +60,29 @@ if [ -d /usr/share/novnc ]; then
 fi
 
 # ------------------------------------------------------------ wine prefix ---
-if [ ! -f "$WINEPREFIX/system.reg" ]; then
-  log "initialising 32-bit wine prefix (first run, slow under emulation)..."
-  wineboot -u >/dev/null 2>&1
-  log "wine prefix ready"
+# Sentinel written only on SUCCESS. Using system.reg as the marker was unsafe:
+# wine creates it early in the boot sequence, so a wineboot killed part-way (it
+# takes ~250s on a fresh prefix under emulation, and no TERM trap exists yet)
+# leaves a half-built prefix that looks initialised. Every later start would then
+# skip re-init and run FORScan against a broken prefix, recoverable only by purge.
+# Migration: prefixes built before this sentinel existed are already good. Adopt
+# them rather than forcing a pointless re-init. A half-built prefix never gets
+# this far, because wineboot only populates system32 late in the boot sequence.
+if [ ! -f "$WINEPREFIX/.prefix-ready" ] \
+   && [ -f "$WINEPREFIX/system.reg" ] \
+   && [ -s "$WINEPREFIX/drive_c/windows/system32/kernel32.dll" ]; then
+  touch "$WINEPREFIX/.prefix-ready"
+  log "adopted existing wine prefix"
+fi
+
+if [ ! -f "$WINEPREFIX/.prefix-ready" ]; then
+  log "initialising 32-bit wine prefix (first run, ~4 min under emulation)..."
+  if wineboot -u && wineserver -w; then
+    touch "$WINEPREFIX/.prefix-ready"
+    log "wine prefix ready"
+  else
+    log "FATAL: wine prefix init failed - run './mac/fsmac purge' and retry"; exit 1
+  fi
 fi
 
 # --------------------------------------------------------- OBD serial link --
@@ -71,7 +90,10 @@ fi
 # `mac/obd-bridge.sh` (socat, serial <-> TCP) and we pull that TCP stream into a
 # PTY here, then expose the PTY to wine as COM1.
 if [ -n "${OBD_HOST:-}" ]; then
-  OBD_PORT="${OBD_PORT:-7000}"
+  # NOT 7000 - that is macOS ControlCenter/AirPlay, the exact trap documented in
+  # fsmac and obd-bridge.sh. This fallback only fires if OBD_HOST is set without
+  # OBD_PORT (a manual docker run), and it used to default straight into it.
+  OBD_PORT="${OBD_PORT:-7799}"
   log "bridging ${OBD_HOST}:${OBD_PORT} -> COM1"
   # Looped, because socat with waitslave exits once the slave side closes. FORScan
   # reopens COM1 whenever you change connection settings or flip the HS-CAN/MS-CAN
@@ -79,7 +101,7 @@ if [ -n "${OBD_HOST:-}" ]; then
   ( while true; do
       socat PTY,link=/home/forscan/com1,raw,echo=0,waitslave \
             "TCP:${OBD_HOST}:${OBD_PORT},nodelay,keepalive" >/dev/null 2>&1
-      sleep 0.5
+      sleep 0.1   # dead window where /home/forscan/com1 does not exist
     done ) &
   for _ in $(seq 1 40); do
     [ -e /home/forscan/com1 ] && break
@@ -92,19 +114,37 @@ if [ -n "${OBD_HOST:-}" ]; then
     # populates HARDWARE\DEVICEMAP\SERIALCOMM - which is what apps enumerate to
     # build a port list - from HKLM\Software\Wine\Ports, and that key starts
     # empty. Without this, FORScan's COM port dropdown has nothing in it.
-    wine reg add 'HKLM\Software\Wine\Ports' /v COM1 /d '/home/forscan/com1' /f \
-      >/dev/null 2>&1
-    # The key is only read when a wineserver starts, so recycle it before launch.
-    wineserver -k >/dev/null 2>&1 || true
+    # Only when actually missing. The key persists in system.reg inside the named
+    # volume, so doing this unconditionally cold-started wine just to rewrite an
+    # existing value, then killed the wineserver, forcing FORScan to cold-start
+    # the whole service stack a second time. Measured cost: 4.16s -> 0.81s.
+    if ! grep -q '"COM1"="/home/forscan/com1"' "$WINEPREFIX/system.reg" 2>/dev/null
+    then
+      wine reg add 'HKLM\Software\Wine\Ports' /v COM1 /d '/home/forscan/com1' /f \
+        >/dev/null 2>&1
+      # The key is only read when a wineserver starts, so recycle it. -w waits for
+      # the old server to die, otherwise the next wine launch races it.
+      wineserver -k >/dev/null 2>&1 || true
+      wineserver -w >/dev/null 2>&1 || true
+      log "COM1 registered with wine (first time)"
+    fi
 
-    log "COM1 -> ${OBD_HOST}:${OBD_PORT} ready (registered with wine)"
+    log "COM1 -> ${OBD_HOST}:${OBD_PORT} ready"
   else
     log "WARN: serial bridge did not come up; FORScan will see no adapter"
   fi
 else
   # Clear any COM1 mapping left in the volume by a previous session, otherwise
-  # FORScan sees a dangling port and reports a confusing adapter error.
+  # FORScan sees a dangling port and reports a confusing adapter error. Both
+  # halves must go: wine repopulates SERIALCOMM from the Ports key at wineserver
+  # start, so deleting only the symlink still leaves FORScan enumerating a COM1
+  # that points at nothing.
   rm -f "$WINEPREFIX/dosdevices/com1"
+  if grep -q '"COM1"=' "$WINEPREFIX/system.reg" 2>/dev/null; then
+    wine reg delete 'HKLM\Software\Wine\Ports' /v COM1 /f >/dev/null 2>&1
+    wineserver -k >/dev/null 2>&1 || true
+    wineserver -w >/dev/null 2>&1 || true
+  fi
   log "no OBD_HOST set - running without an adapter (demo/offline only)"
 fi
 
@@ -135,11 +175,19 @@ case "$MODE" in
     WINE_PID=$!
     trap 'log "stopping FORScan cleanly..."; kill -TERM "$WINE_PID" 2>/dev/null; wait "$WINE_PID" 2>/dev/null' TERM INT
     wait "$WINE_PID"
+    # `wait` returns when the wine CLIENT dies, but the registry is written by
+    # wineserver during its own shutdown - and that is slow under emulation.
+    # Without this, PID 1 exits immediately, the container is torn down, and
+    # wineserver is SIGKILLed mid-write: connection config, licence key and
+    # profiles are lost. This is what makes `docker stop -t 30` mean anything.
+    log "waiting for wineserver to flush the registry..."
+    wineserver -w >/dev/null 2>&1 || true
     log "FORScan exited - settings saved to the wine volume"
     ;;
   winecfg)
     log "launching winecfg - connect a VNC client to 127.0.0.1:5900"
     winecfg
+    wineserver -w >/dev/null 2>&1 || true   # same flush guarantee as `run`
     ;;
   selftest)
     # End-to-end check of the whole chain:

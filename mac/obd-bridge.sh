@@ -25,7 +25,9 @@ PORT="${OBD_PORT:-7799}"
 DEV=""
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-STATE="$REPO_DIR/.obd-bridge.state"
+# Overridable so tests do not collide with a live bridge in the working tree.
+STATE_DIR="${FSMAC_STATE_DIR:-$REPO_DIR}"
+STATE="$STATE_DIR/.obd-bridge.state"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,8 +45,8 @@ done
 # listings advertise "constant 500 kbit/s" - that is the CAN bus speed, NOT the
 # USB-serial baud rate, and using it gets you silence. Always trust obd-probe.py
 # over the marketing copy.
-if [ -z "$BAUD" ] && [ -f "$REPO_DIR/.obd-baud" ]; then
-  BAUD=$(tr -dc '0-9' < "$REPO_DIR/.obd-baud")
+if [ -z "$BAUD" ] && [ -f "$STATE_DIR/.obd-baud" ]; then
+  BAUD=$(tr -dc '0-9' < "$STATE_DIR/.obd-baud")
   [ -n "$BAUD" ] && echo "using ${BAUD} baud (remembered by obd-probe.py)"
 fi
 BAUD="${BAUD:-38400}"
@@ -99,10 +101,18 @@ fi
 
 cleanup() {
   rm -f "$STATE"
-  [ -n "${SOCAT_PID:-}" ] && kill "$SOCAT_PID" 2>/dev/null
+  # Kill the forked children too, not just the listener. TCP-LISTEN:...,fork
+  # spawns a child per connection, each holding /dev/cu.* open. Killing only the
+  # listener orphans them; a restart then passes the port check and writes a
+  # fresh state file, but every new connection fails to open the exclusive
+  # device (EBUSY) - a bridge that reports "up" while being completely dead.
+  # Ctrl-C only appeared to work because the terminal signals the process group.
+  [ -n "${SOCAT_PID:-}" ] && { pkill -P "$SOCAT_PID" 2>/dev/null; kill "$SOCAT_PID" 2>/dev/null; }
   return 0
 }
-trap cleanup EXIT INT TERM
+# HUP included: bash does not run the EXIT trap on an untrapped fatal signal, so
+# closing the terminal window used to leave a stale state file behind.
+trap cleanup EXIT INT TERM HUP
 
 echo "OBD bridge: $DEV @ ${BAUD} baud  <-->  tcp://127.0.0.1:$PORT"
 echo "Container reaches this as host.docker.internal:$PORT"

@@ -33,21 +33,83 @@ activation key survive without the commit dance.
 
 ---
 
+## Requirements
+
+- **Docker Desktop**, running, with amd64 emulation available
+- **socat** — `brew install socat` (only needed to reach a real adapter)
+- **python3** — ships with the Xcode command line tools; `obd-probe.py` needs it
+- **~2 GB disk** for the image, plus ~50 MB per downloaded FORScan installer
+- **A FORScan licence** for anything beyond the free tier. The trial covers basic
+  diagnostics; module configuration needs a paid Extended Licence from forscan.org.
+  Your licence lives in the `forscan-wine` volume — see [Backing up](#backing-up).
+
+`./mac/fsmac doctor` verifies all of the above and tells you what is missing.
+
 ## Quick start
 
 ```bash
 ./mac/fsmac doctor     # preflight: Docker, emulation, socat, ports, adapters
 ./mac/fsmac build      # ~5 min, builds the amd64 image under emulation
 ./mac/fsmac install    # downloads the latest FORScan and silent-installs it
-./mac/fsmac run        # starts FORScan and waits until the window is actually up
+```
+
+Then **if you have an adapter**, start the bridge first, in its own terminal —
+`run` will not pick it up otherwise:
+
+```bash
+./mac/obd-bridge.sh    # leave this running
+```
+
+And in your original terminal:
+
+```bash
+./mac/fsmac run        # starts FORScan and waits for the window
 ./mac/fsmac vnc        # opens Screen Sharing -> the FORScan window
 ```
 
 Browser alternative to `vnc`: <http://127.0.0.1:6081/vnc.html>
 
-`doctor` checks every dependency that has bitten this setup before — Docker, amd64
-emulation, the image and wine volume, socat, python3, connected adapters, and
-whether anything is squatting on the ports involved.
+> ⚠️ **`run`, `install` and `winecfg` each kill any running container first.**
+> Do not run `./mac/fsmac run` while FORScan is already up — you will lose
+> anything it has not yet saved. To shut down, either close FORScan's own window
+> or use `./mac/fsmac stop`, which gives it 30 seconds to flush settings to disk.
+
+### First thing FORScan will do wrong
+
+**FORScan ships configured for a WiFi adapter and will ignore COM1 entirely.** You
+will see this in its Log tab:
+
+```
+Checking WiFi...
+No adapter found. Please check connection and try again
+```
+
+That message means *"you have not switched the connection type yet"* — not that
+your bridge is broken. Fix it inside FORScan: open its settings, set
+**connection type = COM**, **port = COM1**, then reconnect. The setting persists,
+provided you exit cleanly (see the warning above).
+
+## Command reference
+
+| Command | What it does |
+|---|---|
+| `doctor` | preflight every dependency, port and adapter |
+| `build` | build the amd64 image (~5 min under emulation) |
+| `fetch [ver]` | download FORScan; default is the latest release |
+| `install` | silent-install into the `forscan-wine` volume — **kills any running container** |
+| `update` | fetch latest + reinstall, keeping settings and licence |
+| `versions` | latest available vs downloaded vs installed |
+| `run` | launch FORScan — **kills any running container** |
+| `stop` | graceful shutdown, 30s for FORScan to save settings |
+| `vnc` | open macOS Screen Sharing at the session |
+| `resize WxH` / `resolutions` | change desktop resolution live |
+| `detect` / `probe` | identify adapters / find the working baud rate |
+| `selftest` | talk ELM327 over COM1 from inside the container |
+| `logs` / `status` | follow the container log / show current state |
+| `shell` | bash inside the container, for debugging |
+| `winecfg` | wine settings GUI — **kills any running container** |
+| `clean` | remove container + image. **Keeps** the wine volume and your licence |
+| `purge` | ⚠️ also **deletes the `forscan-wine` volume — your licence key and all settings go with it** |
 
 ## Screen resolution
 
@@ -142,14 +204,50 @@ this setup. Three things make it viable:
 `probe` writes the working rate to `.obd-baud`, and `obd-bridge.sh` picks it up
 automatically — so you only discover the baud once. Override any time with
 `--baud`, or `$OBD_BAUD`. Precedence is `--baud` > `$OBD_BAUD` > `.obd-baud` >
-500000.
+**38400**.
 
 `selftest` talks ELM327 directly over `COM1` from inside the container and reports
 the banner — it isolates adapter/baud/bridge problems from FORScan problems.
 
-In FORScan, set **connection type = COM**, **port = COM1**. FORScan's own baud
-setting applies to the container-side PTY and is effectively ignored; the rate that
-matters is the bridge's `--baud`, which is what touches real hardware.
+> **A passing `selftest` does not mean the car is reachable.** It proves the chain
+> from the container to *the adapter*. The adapter answers whether or not it is
+> plugged into a vehicle, so a green selftest plus a FORScan that will not connect
+> points at the car side, not the bridge.
+
+FORScan's own baud setting applies to the container-side PTY and is effectively
+ignored; the rate that matters is the bridge's `--baud`, which touches real hardware.
+
+### When FORScan still will not connect
+
+Work down this list — the bridge is rarely the problem once `selftest` passes:
+
+| Symptom | Likely cause |
+|---|---|
+| `Checking WiFi... No adapter found` | connection type is still WiFi — set it to COM1 |
+| COM1 missing from the dropdown | the bridge was not running when the container started; `stop`, start the bridge, `run` again |
+| `selftest` passes, FORScan cannot see the vehicle | ignition not on, or adapter not seated in the OBD port |
+| Some modules missing / read fails | wrong bus — flip the physical HS-CAN/MS-CAN switch on the dongle |
+| `selftest` says "got data but no ELM327 banner" | baud mismatch — re-run `./mac/fsmac probe` |
+| Nothing at all after unplugging/replugging | the device node changed; restart the bridge |
+
+### Backing up
+
+`purge`, a Docker factory reset, or a lost volume takes your **paid licence key**
+with it. It costs one command to avoid:
+
+```bash
+# back up
+docker run --rm -v forscan-wine:/data -v "$PWD":/backup alpine \
+  tar czf /backup/forscan-wine-backup.tar.gz -C /data .
+
+# restore
+docker volume create forscan-wine
+docker run --rm -v forscan-wine:/data -v "$PWD":/backup alpine \
+  tar xzf /backup/forscan-wine-backup.tar.gz -C /data
+```
+
+Do this once after activating your licence and after any configuration you would
+not want to redo.
 
 > **Do not use port 7000.** macOS ControlCenter (AirPlay Receiver) listens there by
 > default. An early version of this script probed the port, saw *something*
@@ -171,12 +269,16 @@ to the network.
 - `wine-6.0.3` (Ubuntu 22.04 `wine32:i386`) creates a win32 prefix and runs 32-bit PEs
 - **FORScan 2.3.71 installs and its GUI renders** — window `"FORScan v2.3.71 release"`,
   Log / Configuration / Modules / Profiles UI, driven over VNC
-- **Full serial chain passes end-to-end against a simulated ELM327**: container →
-  TCP → host socat → PTY → adapter returned `ELM327 v1.5` via `fsmac selftest`
-- Opening a port at 500000 baud on macOS succeeds
+- **Full serial chain passes end-to-end against a real bbfly VINT-TT55502**:
+  container → TCP → host socat → USB serial → adapter returned `ELM327 v1.5`
+  via `fsmac selftest`, at 38400 baud
+- Wine enumerates the port: `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` lists
+  `\Device\Serial0` as COM1, so it appears in FORScan's dropdown
+- Opening a port at a non-standard 500000 baud on macOS succeeds (needed by some
+  other adapters, though not this one)
 
-Not yet verified: a real VINT-TT55502 on a real vehicle. Everything up to the
-physical adapter is proven.
+Not yet verified: **a live vehicle** — module scan, DTC read, live data. Everything
+up to and including the adapter is proven.
 
 ## Files
 
@@ -204,7 +306,7 @@ mid-write can leave an ECU in a bad state, and this path has far more places to 
 than a native Windows setup. For configuration changes use a real Windows
 environment.
 
-You already have **Parallels Desktop** installed. A Windows 11 ARM VM there runs
-FORScan under Windows' own x86 emulation and — critically — has genuine USB
-passthrough, so the adapter appears as a real COM port with no socat bridge. That is
-the setup to use for anything that writes to the car.
+If you need to write to a module, use a VM instead. **Parallels Desktop** running
+Windows 11 ARM executes FORScan under Windows' own x86 emulation and — critically —
+has genuine USB passthrough, so the adapter appears as a real COM port with no socat
+bridge in the path. That is the setup for anything that writes to the car.

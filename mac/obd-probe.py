@@ -127,7 +127,12 @@ def probe(dev, bauds):
             print(f"  {baud:>7} baud  open failed: {e}")
             continue
         try:
-            resp = talk(fd, b"\r") and talk(fd, b"ATI\r")
+            # Deliberately two statements. `a and b` short-circuits: when the
+            # wake-up CR draws no reply - exactly the silent-adapter case the CR
+            # exists to clear - ATI was never sent at all, and the probe fell
+            # through to ATZ, which needlessly RESETS the adapter.
+            talk(fd, b"\r")
+            resp = talk(fd, b"ATI\r")
             if not resp.strip():
                 resp = talk(fd, b"ATZ\r", wait=3.0)
         finally:

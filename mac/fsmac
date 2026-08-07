@@ -37,7 +37,10 @@ NOVNC_PORT="${NOVNC_PORT:-6081}"
 # which made a naive port probe think the OBD bridge was up and wire FORScan's
 # COM1 straight to AirPlay.
 OBD_PORT="${OBD_PORT:-7799}"
-BRIDGE_STATE=".obd-bridge.state"
+# Overridable so tests can run in a temp dir instead of colliding with a live
+# bridge in the working tree.
+STATE_DIR="${FSMAC_STATE_DIR:-$REPO_DIR}"
+BRIDGE_STATE="$STATE_DIR/.obd-bridge.state"
 FORSCAN_URL_BASE="https://forscan.org"
 
 cd "$REPO_DIR" || { echo "error: cannot enter $REPO_DIR" >&2; exit 1; }
@@ -63,6 +66,13 @@ bridge_up() {
   . "$BRIDGE_STATE"
   [ -n "$BRIDGE_PID" ] || return 1
   kill -0 "$BRIDGE_PID" 2>/dev/null || return 1     # stale file, bridge died
+  # kill -0 only proves *something* owns that pid. After a reboot or a kill -9
+  # the state file survives, and a recycled pid would pass - which is the AirPlay
+  # "bridged to the wrong thing" bug all over again, just on 7799.
+  ps -p "$BRIDGE_PID" -o comm= 2>/dev/null | grep -q socat || return 1
+  # socat with fork opens the serial device per CONNECTION, not at startup, so an
+  # unplugged adapter leaves the listener happily accepting while every child dies.
+  [ -n "$BRIDGE_DEV" ] && [ -e "$BRIDGE_DEV" ] || return 1
   [ -n "$BRIDGE_PORT" ] || return 1
   nc -z 127.0.0.1 "$BRIDGE_PORT" >/dev/null 2>&1 || return 1
   OBD_PORT="$BRIDGE_PORT"
@@ -424,6 +434,11 @@ cmd_purge() {
   rm -f cache/.installed-version          # the prefix is gone, so nothing is installed
   info "wine volume removed"
 }
+
+# Sourcing this file yields a library of functions with no side effects, so tests
+# can exercise verify_installer/bridge_up/latest_version directly. Executing it
+# runs the dispatcher below as normal.
+[ "${BASH_SOURCE[0]}" != "$0" ] && return 0
 
 case "${1:-}" in
   build) cmd_build ;; fetch) cmd_fetch "${2:-latest}" ;; install) cmd_install ;;
