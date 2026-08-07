@@ -131,6 +131,35 @@ write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=1" "BRIDGE_DEV=$DEVSTUB"
 bridge_up; check "wrong port rejected" "$?" "1"
 
 echo
+echo "fslog"
+# FSLOG is a plain global, so point it at a fixture. cmd_fslog is run in a
+# subshell throughout because its failure path calls die(), which exits.
+FSLOG="$TMP/FORScan.log"
+{
+  echo "2026-08-07 10:00:00.001 [GUI Main Window] FORScan v2.3.71 release started"
+  for i in $(seq 1 50); do
+    echo "2026-08-07 10:00:0$((i % 10)).000 [ELM327 Adapter] Profiling: 13 ms"
+  done
+  echo "2026-08-07 10:01:47.297 [Ford Vehicle] Trying COM1, device \\Device\\Serial0"
+  echo "2026-08-07 10:01:49.102 [Ford Vehicle] Unable to find PCM"
+} > "$FSLOG"
+
+out=$( (cmd_fslog) 2>/dev/null | wc -l | tr -d ' ')
+check "profiling noise filtered out" "$out" "3"
+out=$( (cmd_fslog -a) 2>/dev/null | wc -l | tr -d ' ')
+check "--all keeps every line" "$out" "53"
+out=$( (cmd_fslog) 2>/dev/null | tail -1)
+check "last meaningful line surfaces" "${out##*] }" "Unable to find PCM"
+# Filtering must happen BEFORE the line limit, or "last 2" is two lines of spam.
+out=$( (cmd_fslog 2) 2>/dev/null | head -1)
+check "line limit applies to filtered output" "${out##*] }" "Trying COM1, device \\Device\\Serial0"
+( cmd_fslog nonsense ) >/dev/null 2>&1
+check "bad argument rejected" "$?" "1"
+FSLOG="$TMP/does-not-exist.log"
+( cmd_fslog ) >/dev/null 2>&1
+check "missing log rejected" "$?" "1"
+
+echo
 echo "version sort (2.3.9 must not beat 2.3.71)"
 newest=$(printf 'FORScanSetup2.3.9.release.exe\nFORScanSetup2.3.71.release.exe\nFORScanSetup2.3.65.release.exe\n' \
   | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \

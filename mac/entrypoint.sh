@@ -110,6 +110,45 @@ if [ ! -f "$WINEPREFIX/.prefix-ready" ]; then
   fi
 fi
 
+# --------------------------------------------------------- FORScan log ------
+# FORScan's own log is the most useful artefact this stack produces: it records
+# which transport it picked, the baud it negotiated, every module probe and every
+# failure, timestamped to the millisecond. It answers "why did it not connect?"
+# in a way no screenshot can. Buried in the wine volume it costs a `docker exec`
+# to read, so point its log directory at the bind mount instead - the file then
+# lands on the Mac and plain `tail -f` works with Docker out of the loop.
+#
+# The DIRECTORY is symlinked, not the file: FORScan drops dump.bin alongside the
+# log, and recreates the directory if it finds it missing.
+FS_LOGDIR="$WINEPREFIX/drive_c/users/forscan/Application Data/FORScan/log"
+HOST_LOGDIR=/home/forscan/FORScan/logs
+if mkdir -p "$HOST_LOGDIR" 2>/dev/null; then
+  # A real directory means a prefix that predates this. Carry the history over
+  # rather than stranding it somewhere only `docker exec` can reach.
+  if [ -d "$FS_LOGDIR" ] && [ ! -L "$FS_LOGDIR" ]; then
+    find "$FS_LOGDIR" -maxdepth 1 -type f -exec mv -f {} "$HOST_LOGDIR/" \; 2>/dev/null
+    rmdir "$FS_LOGDIR" 2>/dev/null
+  fi
+  if [ ! -e "$FS_LOGDIR" ]; then
+    mkdir -p "$(dirname "$FS_LOGDIR")"
+    ln -sfn "$HOST_LOGDIR" "$FS_LOGDIR"
+  fi
+  if [ -L "$FS_LOGDIR" ]; then
+    # Only claim it reached the Mac when ./shared is genuinely mounted - the dir
+    # exists in the image too, and selftest/install run without the mount.
+    if [ "$(stat -c %d /home/forscan/FORScan 2>/dev/null)" \
+         != "$(stat -c %d /home/forscan 2>/dev/null)" ]; then
+      log "FORScan log -> ./shared/logs/FORScan.log on the host ('./mac/fsmac fslog')"
+    else
+      log "FORScan log -> $HOST_LOGDIR (container-local; ./shared is not mounted)"
+    fi
+  else
+    log "WARN: could not redirect the FORScan log; it stays inside the wine volume"
+  fi
+else
+  log "WARN: $HOST_LOGDIR not writable - FORScan log stays inside the wine volume"
+fi
+
 # --------------------------------------------------------- OBD serial link --
 # Docker Desktop on macOS cannot pass /dev/cu.* through. Instead the Mac runs
 # `mac/obd-bridge.sh` (socat, serial <-> TCP) and we pull that TCP stream into a

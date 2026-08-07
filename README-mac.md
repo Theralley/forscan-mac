@@ -107,6 +107,7 @@ provided you exit cleanly (see the warning above).
 | `selftest` | talk ELM327 over COM1 from inside the container |
 | `test [--unit]` | run the test suite against a simulated adapter — no hardware needed |
 | `logs` / `status` | follow the container log / show current state |
+| `fslog [-f] [-a] [N]` | FORScan's **own** log — why it did or did not connect |
 | `shell` | bash inside the container, for debugging |
 | `winecfg` | wine settings GUI — **kills any running container** |
 | `clean` | remove container + image. **Keeps** the wine volume and your licence |
@@ -252,13 +253,50 @@ the banner — it isolates adapter/baud/bridge problems from FORScan problems.
 FORScan's own baud setting applies to the container-side PTY and is effectively
 ignored; the rate that matters is the bridge's `--baud`, which touches real hardware.
 
+### Read the log before you read the screen
+
+FORScan keeps a millisecond-timestamped log of every transport attempt, module
+probe and failure. It is the fastest way to answer "why did it not connect?", and
+it says things the GUI never shows. The entrypoint redirects it out of the wine
+volume into the bind mount, so it is a plain file on the Mac:
+
+```bash
+./mac/fsmac fslog          # last 80 meaningful lines
+./mac/fsmac fslog -f       # follow live
+./mac/fsmac fslog -a 200   # unfiltered, including the profiling chatter
+tail -f shared/logs/FORScan.log     # no Docker needed at all
+```
+
+Filtered by default, because the log is ~94% noise — a real session here was 2,204
+lines of which 2,045 were `[ELM327 Adapter] Profiling: 13 ms`. The 159 that remain
+are the ones you want:
+
+```
+10:01:47.292 [Ford Vehicle] No ELM on IP 0A00A8C0, port 35000     ← WiFi attempt
+10:01:47.297 [Ford Vehicle] Trying COM1, device \Device\Serial0
+10:01:47.691 [Comm Adapter] ELM327 detected!
+10:01:47.754 [Ford Vehicle] Adapter found on COM1, 115200 bps
+10:01:49.102 [Ford Vehicle] Unable to find PCM                    ← the car, not the stack
+```
+
+Two things worth knowing from that excerpt. FORScan tries WiFi first and falls back
+to COM1 on its own, so a wrong connection setting costs a 5-second timeout, not a
+failure. And the baud it reports is the rate it negotiated with the container-side
+*pseudo*-terminal, where baud has no meaning — it has read 38400 on one run and
+115200 on the next with the bridge unchanged. The rate that touches hardware is the
+bridge's.
+
+`Unable to find PCM` means the adapter answered and the vehicle did not: ignition,
+OBD port seating, or the HS/MS-CAN switch.
+
 ### When FORScan still will not connect
 
 Work down this list — the bridge is rarely the problem once `selftest` passes:
 
 | Symptom | Likely cause |
 |---|---|
-| `Checking WiFi... No adapter found` | connection type is still WiFi — set it to COM1 |
+| `Checking WiFi... No adapter found` | it falls back to COM1 by itself after ~5s; check `fslog` for what happened next |
+| `Unable to find PCM` in `fslog` | adapter is fine, the car is not answering — ignition, OBD seating, HS/MS-CAN switch |
 | COM1 missing from the dropdown | the bridge was not running when the container started; `stop`, start the bridge, `run` again |
 | `selftest` passes, FORScan cannot see the vehicle | ignition not on, or adapter not seated in the OBD port |
 | Some modules missing / read fails | wrong bus — flip the physical HS-CAN/MS-CAN switch on the dongle |
@@ -387,6 +425,7 @@ up to and including the adapter is proven.
 | `mac/entrypoint.sh` | starts X/VNC, wires the serial bridge, runs FORScan |
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
+| `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
 | `mac/forscan-installers.manifest` | known-good installer checksums |
 | `tests/elm327_sim.py` | ELM327 stand-in (TCP or PTY) so tests need no hardware |
 | `tests/run.sh` | syntax + shellcheck + unit + container tests |

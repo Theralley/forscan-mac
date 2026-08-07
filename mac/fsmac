@@ -20,6 +20,7 @@
 #   ./mac/fsmac shell            bash inside the container
 #   ./mac/fsmac status           show image/volume/container state
 #   ./mac/fsmac logs             follow the container log
+#   ./mac/fsmac fslog [-f] [-a]  FORScan's own log - why it did or did not connect
 #   ./mac/fsmac stop             stop a running FORScan container
 #   ./mac/fsmac clean            remove container + image (keeps the wine volume)
 #   ./mac/fsmac purge            remove everything including the wine prefix volume
@@ -515,6 +516,40 @@ cmd_test() {
   "$REPO_DIR/tests/run.sh" "$@"
 }
 
+# FORScan's own log, which the entrypoint redirects into ./shared/logs so it is
+# a plain file on the Mac. Read it before reaching for a screenshot: it says
+# which transport was chosen, what baud was negotiated, which modules answered
+# and which did not - none of which is on screen.
+#
+# Filtered by default because it is 94% noise: a real session was 1919 lines of
+# "[ELM327 Adapter] Profiling: 13 ms" hiding 131 that mattered.
+FSLOG="$REPO_DIR/shared/logs/FORScan.log"
+cmd_fslog() {
+  local follow=0 all=0 lines=80 a
+  for a in "$@"; do
+    case "$a" in
+      -f|--follow) follow=1 ;;
+      -a|--all)    all=1 ;;
+      ''|*[!0-9]*) die "usage: fsmac fslog [-f|--follow] [-a|--all] [lines]" ;;
+      *)           lines="$a" ;;
+    esac
+  done
+
+  [ -f "$FSLOG" ] || die "no log at shared/logs/FORScan.log yet - start FORScan with './mac/fsmac run'
+(a wine volume created before this feature moves its log there on the next start)"
+
+  local filter=(grep --line-buffered -v 'Profiling:')
+  [ "$all" -eq 1 ] && filter=(cat)
+
+  if [ "$follow" -eq 1 ]; then
+    tail -n "$lines" -f "$FSLOG" | "${filter[@]}"
+  else
+    # Filter first, THEN tail: otherwise "last 80 lines" is 80 lines of profiling
+    # spam and none of the content the filter exists to surface.
+    "${filter[@]}" < "$FSLOG" | tail -n "$lines"
+  fi
+}
+
 cmd_shell() {
   need_docker
   ensure_network
@@ -584,6 +619,7 @@ case "${1:-}" in
   vnc) cmd_vnc ;; status) cmd_status ;; stop) cmd_stop ;;
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
   doctor) cmd_doctor ;; logs) cmd_logs ;; test) cmd_test "${2:-}" ;;
+  fslog) shift; cmd_fslog "$@" ;;
   resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;
