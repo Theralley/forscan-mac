@@ -1,11 +1,31 @@
-![image](https://github.com/shiocd/forscan-linux/assets/664928/f0c852db-7fff-4851-9b60-4f1c3daf8b57)
+# 🍎 macOS fork — work in progress
 
-> ### 🍎 Running macOS on Apple Silicon? See **[README-mac.md](README-mac.md)**
->
-> This fork adds a macOS (M-series) path alongside the Linux one. The Linux setup
-> below does not work as-is on a Mac: the host is arm64, there is no X11 socket to
-> forward, and Docker Desktop has no USB passthrough. `Dockerfile.mac` + `mac/`
-> handle all three. The original Linux files are untouched.
+**This is a fork of [shiocd/forscan-linux](https://github.com/shiocd/forscan-linux),
+adapted to run FORScan on macOS (Apple Silicon). The goal is to get it working and
+tested on a Mac.**
+
+### 👉 Mac users: read **[README-mac.md](README-mac.md)** — not the Linux instructions below.
+
+**Status:** the software side is working and verified on macOS 26 / M-series —
+FORScan 2.3.71 installs and its GUI runs, and the full serial chain passes
+end-to-end against a simulated ELM327. **Not yet tested against a real OBD adapter
+on a real vehicle** — that is the current aim. Treat it as experimental.
+
+Upstream's Linux setup does not work as-is on a Mac: the host is arm64, there is no
+X11 socket to forward, and Docker Desktop has no USB passthrough. `Dockerfile.mac`
+and `mac/` handle all three. **The original Linux files are untouched**, so this fork
+still works on Linux exactly as upstream does.
+
+All credit for the original Docker/wine approach goes to
+[shiocd](https://github.com/shiocd/forscan-linux). macOS port by
+[@Theralley](https://github.com/Theralley).
+
+---
+
+<details>
+<summary><b>Upstream Linux README (unchanged) — click to expand</b></summary>
+
+![image](https://github.com/shiocd/forscan-linux/assets/664928/f0c852db-7fff-4851-9b60-4f1c3daf8b57)
 
 ### WHAT IS THIS THING ?
 A way to run the 32-bit forscan windows software (forscan.org) in x86-64 linux env.
@@ -90,4 +110,15 @@ Final docker image size is around 1.5 GB.
 * Feel free to fork and send pull requests for any improvement.
 
 **IF ANYTHING BREAKS, YOU GET TO KEEP BOTH PIECES.**
+
+</details>
+
+---
+
+## Disclaimer for the macOS fork
+
+Same deal, more so. This runs FORScan through x86 emulation, wine, and a socat
+serial bridge. It is aimed at **reading** diagnostics while it is being tested.
+Do not use it to program modules or write As-Built data — use a real Windows
+environment for anything that writes to a vehicle.
 

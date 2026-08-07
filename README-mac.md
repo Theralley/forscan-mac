@@ -4,6 +4,17 @@ macOS port by **Rasmus Hamren** ([@Theralley](https://github.com/Theralley)).
 Upstream Linux implementation by [shiocd](https://github.com/shiocd/forscan-linux) —
 all credit for the original Docker/wine approach goes there.
 
+> ### Status: work in progress — being tested
+>
+> | | |
+> |---|---|
+> | Builds and runs on Apple Silicon | ✅ verified |
+> | FORScan 2.3.71 installs, GUI renders | ✅ verified |
+> | Serial chain (container → TCP → serial) | ✅ verified against a simulated ELM327 |
+> | Real OBD adapter on a real vehicle | ⏳ **not yet tested — this is the current aim** |
+>
+> Treat it as experimental until that last row is ticked.
+
 Adaptation of [shiocd/forscan-linux](https://github.com/shiocd/forscan-linux) for
 Apple Silicon Macs. Upstream targets x86-64 Linux and makes three assumptions that
 are all false on macOS:
@@ -11,7 +22,7 @@ are all false on macOS:
 | Upstream assumption | Reality on an M-series Mac | Fix used here |
 |---|---|---|
 | Host is x86-64 | Host is arm64 | Image pinned `--platform=linux/amd64`, run under Docker Desktop emulation |
-| Host runs X11 (`/tmp/.X11-unix`, `--net=host`, `xauth`) | No X server, no host networking, no X socket | Container ships its own `Xvfb` + `x11vnc` + noVNC; you connect by VNC |
+| Host runs X11 (`/tmp/.X11-unix`, `--net=host`, `xauth`) | No X server, no host networking, no X socket | Container ships its own `Xvnc` + `openbox` + noVNC; you connect by VNC |
 | OBD adapter passthrough via `--device /dev/ttyUSB0` | **Docker Desktop on macOS has no USB passthrough at all** | `socat` bridge: host serial → localhost TCP → container PTY → wine `COM1` |
 
 Upstream also re-`docker commit`s the container after every config change. Here the
@@ -35,6 +46,36 @@ Browser alternative to `vnc`: <http://127.0.0.1:6081/vnc.html>
 `doctor` checks every dependency that has bitten this setup before — Docker, amd64
 emulation, the image and wine volume, socat, python3, connected adapters, and
 whether anything is squatting on the ports involved.
+
+## Screen resolution
+
+The desktop size is changeable **live, without restarting FORScan** — useful on a
+large display, where the default 1440x900 wastes most of the screen.
+
+**From the browser UI** (easiest): open <http://127.0.0.1:6081/vnc.html>, expand the
+control panel on the left, and set **Scaling Mode → Remote Resizing**. The desktop
+then follows your browser window — drag it bigger and the resolution follows.
+
+**From the CLI:**
+
+```bash
+./mac/fsmac resolutions        # current size + presets
+./mac/fsmac resize 1920x1080   # any size works, not just the presets
+./mac/fsmac resize 2560x1440
+GEOMETRY=1920x1200 ./mac/fsmac run   # different size at startup
+```
+
+Two pieces make this work, and both are deliberate:
+
+- **Xvnc (TigerVNC) rather than Xvfb + x11vnc.** Xvfb cannot resize an existing
+  display, so the resolution control would have been inert. Xvnc implements RandR
+  desktop resizing, which is what the client's resize request drives. Sizes outside
+  the preset list get a synthetic modeline — timings are meaningless on a virtual
+  display, so a minimal one is fine.
+- **openbox as a window manager.** Without one, FORScan has no titlebar: it cannot be
+  moved, resized or maximised, so a bigger desktop would just be a bigger empty area
+  with a small window pinned in the corner. With openbox you get normal decorations
+  and maximise.
 
 ## Versions
 
@@ -134,7 +175,7 @@ physical adapter is proven.
 
 | File | Purpose |
 |---|---|
-| `Dockerfile.mac` | amd64 image: wine32 + Xvfb + x11vnc + noVNC + socat |
+| `Dockerfile.mac` | amd64 image: wine32 + Xvnc + openbox + noVNC + socat |
 | `mac/fsmac` | driver (replaces the Linux `Makefile`) |
 | `mac/entrypoint.sh` | starts X/VNC, wires the serial bridge, runs FORScan |
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |

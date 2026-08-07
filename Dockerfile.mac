@@ -14,17 +14,22 @@ ENV DEBIAN_FRONTEND=noninteractive
 # 32-bit runtime for the 32-bit FORScan binary
 RUN dpkg --add-architecture i386
 
+# Xvnc (TigerVNC) rather than Xvfb+x11vnc: it implements RandR desktop resizing,
+# so a VNC client can change the resolution live. Xvfb cannot, which would make
+# the noVNC resolution control inert. openbox gives windows titlebars so they can
+# actually be moved and maximised once the desktop is bigger.
 RUN apt-get update && apt-get install --no-install-recommends -y \
       ca-certificates wget \
       wine wine32 winbind \
-      xvfb x11vnc novnc websockify \
-      socat procps x11-utils \
+      tigervnc-standalone-server openbox \
+      novnc websockify \
+      socat procps x11-utils x11-xserver-utils \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc /usr/share/man
 
-# Xvfb wants /tmp/.X11-unix to exist and be root-owned with the sticky bit.
-# Creating it here (as root) keeps the container running as uid 1000 without
-# Xvfb complaining on every start.
+# The X server wants /tmp/.X11-unix to exist and be root-owned with the sticky
+# bit. Creating it here (as root) keeps the container running as uid 1000
+# without the server complaining on every start.
 RUN mkdir -p /tmp/.X11-unix && chmod 1777 /tmp/.X11-unix
 
 # Pre-create the mountpoints so named volumes inherit uid 1000 ownership

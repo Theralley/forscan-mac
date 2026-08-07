@@ -12,7 +12,9 @@
 set -uo pipefail
 
 MODE="${MODE:-run}"
-GEOMETRY="${GEOMETRY:-1440x900x24}"
+# WxH only - the depth is fixed at 24. Change live from the VNC client, or with
+# `./mac/fsmac resize 1920x1080`.
+GEOMETRY="${GEOMETRY:-1440x900}"
 export WINEARCH=win32
 export WINEPREFIX=/home/forscan/.wine
 export WINEDEBUG="${WINEDEBUG:--all}"
@@ -26,22 +28,31 @@ log() { echo "[entrypoint] $*"; }
 # it ourselves and the warning goes away.
 mkdir -p /tmp/.X11-unix 2>/dev/null || true
 
-log "starting Xvfb on ${DISPLAY} (${GEOMETRY})"
-Xvfb "$DISPLAY" -screen 0 "$GEOMETRY" -nolisten tcp &
-XVFB_PID=$!
+# Xvnc is both the X server and the VNC server. Unlike Xvfb it implements RandR
+# desktop resizing, so a client can change the resolution live (that is what
+# noVNC's "Remote Resizing" drives). Binds inside the container only; the host
+# publishes it on 127.0.0.1.
+log "starting Xvnc on ${DISPLAY} (${GEOMETRY})"
+Xvnc "$DISPLAY" \
+  -geometry "$GEOMETRY" -depth 24 \
+  -rfbport 5900 -SecurityTypes None -AlwaysShared \
+  -desktop "FORScan" -AcceptSetDesktopSize=1 \
+  >/tmp/xvnc.log 2>&1 &
+XVNC_PID=$!
 
-for _ in $(seq 1 40); do
+for _ in $(seq 1 60); do
   xdpyinfo -display "$DISPLAY" >/dev/null 2>&1 && break
   sleep 0.25
 done
 if ! xdpyinfo -display "$DISPLAY" >/dev/null 2>&1; then
-  log "FATAL: Xvfb failed to come up"; exit 1
+  log "FATAL: Xvnc failed to come up"; tail -20 /tmp/xvnc.log; exit 1
 fi
-log "Xvfb up (pid $XVFB_PID)"
+log "Xvnc listening on :5900 (pid $XVNC_PID)"
 
-# x11vnc binds inside the container only; the host publishes it on 127.0.0.1.
-x11vnc -display "$DISPLAY" -forever -shared -nopw -rfbport 5900 -quiet -bg >/dev/null 2>&1
-log "x11vnc listening on :5900"
+# Without a window manager FORScan has no titlebar, so it cannot be moved,
+# resized or maximised - which makes a bigger desktop useless.
+openbox >/tmp/openbox.log 2>&1 &
+log "openbox window manager started"
 
 if [ -d /usr/share/novnc ]; then
   websockify --web /usr/share/novnc 6080 localhost:5900 >/dev/null 2>&1 &

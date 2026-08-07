@@ -10,6 +10,8 @@
 #   ./mac/fsmac versions         latest available vs downloaded vs installed
 #   ./mac/fsmac run              launch FORScan (then: ./mac/fsmac vnc)
 #   ./mac/fsmac vnc              open macOS Screen Sharing against the container
+#   ./mac/fsmac resize WxH       change the desktop resolution live (no restart)
+#   ./mac/fsmac resolutions      show the current size and available presets
 #   ./mac/fsmac detect           list connected OBD adapters and their chipsets
 #   ./mac/fsmac probe [args]     find the adapter's working baud rate
 #   ./mac/fsmac selftest         end-to-end check: container -> COM1 -> adapter
@@ -27,6 +29,9 @@ VOLUME=forscan-wine
 CONTAINER=forscan-mac
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VNC_PORT="${VNC_PORT:-5901}"
+# Startup desktop size. Change it live from the VNC client, or with
+# `./mac/fsmac resize WxH` - no restart needed.
+GEOMETRY="${GEOMETRY:-1440x900}"
 NOVNC_PORT="${NOVNC_PORT:-6081}"
 # NOT 7000: macOS ControlCenter (AirPlay Receiver) listens on 7000 by default,
 # which made a naive port probe think the OBD bridge was up and wire FORScan's
@@ -202,7 +207,7 @@ cmd_run() {
   fi
   # Ports bound to 127.0.0.1 only - never expose the VNC session to the LAN.
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
-    -e MODE=run $obd \
+    -e MODE=run -e GEOMETRY="$GEOMETRY" $obd \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \
@@ -214,7 +219,7 @@ cmd_run() {
   # Don't hand back a VNC address before there is anything to look at; under
   # emulation the first paint can take a while and a blank screen looks broken.
   local i=0
-  while [ "$i" -lt 60 ]; do
+  while [ "$i" -lt 150 ]; do
     if ! docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
       echo; docker logs "$CONTAINER" 2>&1 | tail -15
       die "container exited - see the log above"
@@ -227,7 +232,7 @@ cmd_run() {
     sleep 2
     i=$((i + 1))
   done
-  [ "$i" -lt 60 ] || info "window not detected yet - it may still be starting"
+  [ "$i" -lt 150 ] || info "window not detected yet - it may still be starting (emulation is slow)"
 
   info "VNC:     vnc://127.0.0.1:$VNC_PORT      (./mac/fsmac vnc)"
   info "browser: http://127.0.0.1:$NOVNC_PORT/vnc.html"
@@ -235,6 +240,53 @@ cmd_run() {
 }
 
 cmd_logs() { need_docker; docker logs -f "$CONTAINER"; }
+
+running_or_die() {
+  docker ps -q --filter "name=^${CONTAINER}$" | grep -q . \
+    || die "container is not running (./mac/fsmac run)"
+}
+
+# Change the desktop resolution live - no restart, FORScan keeps running.
+cmd_resize() {
+  need_docker
+  local geo="${1:-}" w h
+  [ -n "$geo" ] || { cmd_resolutions; return 0; }
+  case "$geo" in
+    [0-9]*x[0-9]*) ;;
+    *) die "usage: ./mac/fsmac resize WxH   (e.g. 1920x1080)" ;;
+  esac
+  w="${geo%x*}"; h="${geo#*x}"
+  case "$w$h" in *[!0-9]*) die "invalid geometry '$geo'" ;; esac
+  { [ "$w" -ge 640 ] && [ "$w" -le 16384 ] && [ "$h" -ge 480 ] && [ "$h" -le 16384 ]; } \
+    || die "geometry out of range: $geo (640x480 .. 16384x16384)"
+  running_or_die
+
+  # Xvnc ships a list of common modes; anything else needs to be created first.
+  # Timings are meaningless on a virtual display, so a minimal modeline is fine.
+  docker exec -e GEO="$geo" -e W="$w" -e H="$h" "$CONTAINER" bash -c '
+    export DISPLAY=:0
+    OUT=$(xrandr --query | awk "/ connected/{print \$1; exit}")
+    [ -n "$OUT" ] || OUT=VNC-0
+    if ! xrandr --query | grep -qw "$GEO"; then
+      xrandr --newmode "$GEO" 0 "$W" "$W" "$W" "$W" "$H" "$H" "$H" "$H" 2>/dev/null
+      xrandr --addmode "$OUT" "$GEO" 2>/dev/null
+    fi
+    xrandr --output "$OUT" --mode "$GEO"
+  ' || die "resize failed"
+  info "desktop resized to $geo - reconnect or let the VNC client re-scale"
+}
+
+cmd_resolutions() {
+  need_docker; running_or_die
+  docker exec "$CONTAINER" bash -c 'export DISPLAY=:0; xrandr --query' 2>/dev/null \
+    | awk '
+        / connected/ { split($3, a, "+"); printf "current: %s\n\navailable presets:\n", a[1] }
+        /^   [0-9]+x[0-9]+/ { printf "  %s\n", $1 }'
+  echo
+  echo "Any size works, not just these:  ./mac/fsmac resize 2560x1440"
+  echo "Or drag the browser window with Scaling Mode = Remote Resizing at"
+  echo "  http://127.0.0.1:${NOVNC_PORT}/vnc.html"
+}
 
 # Preflight everything that has bitten this setup before.
 cmd_doctor() {
@@ -296,7 +348,7 @@ cmd_winecfg() {
   need_docker
   docker rm -f "$CONTAINER" >/dev/null 2>&1
   docker run -d --name "$CONTAINER" --platform linux/amd64 \
-    -e MODE=winecfg \
+    -e MODE=winecfg -e GEOMETRY="$GEOMETRY" \
     -p "127.0.0.1:$VNC_PORT:5900" \
     -p "127.0.0.1:$NOVNC_PORT:6080" \
     -v "$VOLUME:/home/forscan/.wine" \
@@ -363,6 +415,7 @@ case "${1:-}" in
   vnc) cmd_vnc ;; status) cmd_status ;; stop) cmd_stop ;;
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
   doctor) cmd_doctor ;; logs) cmd_logs ;;
+  resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;
 esac
