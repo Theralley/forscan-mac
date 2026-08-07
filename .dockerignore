@@ -6,6 +6,7 @@ cache/
 .github/
 .omc/
 shared/
+tests/          # run from the host against the built image, never inside it
 
 # Runtime state, never needed at build time
 .obd-bridge.state

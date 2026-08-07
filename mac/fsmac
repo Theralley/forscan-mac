@@ -15,6 +15,7 @@
 #   ./mac/fsmac detect           list connected OBD adapters and their chipsets
 #   ./mac/fsmac probe [args]     find the adapter's working baud rate
 #   ./mac/fsmac selftest         end-to-end check: container -> COM1 -> adapter
+#   ./mac/fsmac test [--unit]    run the test suite (no adapter or car needed)
 #   ./mac/fsmac winecfg          launch winecfg
 #   ./mac/fsmac shell            bash inside the container
 #   ./mac/fsmac status           show image/volume/container state
@@ -487,16 +488,29 @@ cmd_selftest() {
   need_docker
   bridge_up || die "no OBD bridge running - start ./mac/obd-bridge.sh in another terminal first"
   info "bridge: $BRIDGE_DEV @ ${BRIDGE_BAUD:-?} baud -> 127.0.0.1:$OBD_PORT"
+  ensure_network
   docker run --rm --platform linux/amd64 \
+    --network "$NETWORK" \
+    --cap-drop=ALL --security-opt=no-new-privileges:true \
     -e MODE=selftest -e OBD_HOST=host.docker.internal -e OBD_PORT="$OBD_PORT" \
     -v "$VOLUME:/home/forscan/.wine" \
     -v "$REPO_DIR/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
     "$IMAGE"
 }
 
+# Runs against a simulated ELM327, so it needs no adapter and no car - which is
+# the point: it can run before the hardware is in front of you.
+cmd_test() {
+  [ -x "$REPO_DIR/tests/run.sh" ] || die "tests/run.sh missing"
+  "$REPO_DIR/tests/run.sh" "$@"
+}
+
 cmd_shell() {
   need_docker
+  ensure_network
   docker run --rm -it --platform linux/amd64 \
+    --network "$NETWORK" \
+    --cap-drop=ALL --security-opt=no-new-privileges:true \
     -e MODE=shell \
     -v "$VOLUME:/home/forscan/.wine" \
     -v "$REPO_DIR/shared:/home/forscan/FORScan" \
@@ -559,7 +573,7 @@ case "${1:-}" in
   run) cmd_run ;; winecfg) cmd_winecfg ;; shell) cmd_shell ;;
   vnc) cmd_vnc ;; status) cmd_status ;; stop) cmd_stop ;;
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
-  doctor) cmd_doctor ;; logs) cmd_logs ;;
+  doctor) cmd_doctor ;; logs) cmd_logs ;; test) cmd_test "${2:-}" ;;
   resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;

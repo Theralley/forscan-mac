@@ -105,6 +105,7 @@ provided you exit cleanly (see the warning above).
 | `resize WxH` / `resolutions` | change desktop resolution live |
 | `detect` / `probe` | identify adapters / find the working baud rate (**stop the bridge first** — `probe` claims the device exclusively) |
 | `selftest` | talk ELM327 over COM1 from inside the container |
+| `test [--unit]` | run the test suite against a simulated adapter — no hardware needed |
 | `logs` / `status` | follow the container log / show current state |
 | `shell` | bash inside the container, for debugging |
 | `winecfg` | wine settings GUI — **kills any running container** |
@@ -325,6 +326,27 @@ treat it as a real exposure and do not leave a session up unattended.
 
 ---
 
+## Tests
+
+```bash
+./mac/fsmac test            # syntax + shellcheck + unit + container
+./mac/fsmac test --unit     # no Docker, runs in seconds
+```
+
+No adapter and no car required. `tests/elm327_sim.py` stands in for the hardware —
+on a TCP port it replaces `obd-bridge.sh`, so the container's
+`socat → PTY → wine COM1` path runs for real against something that answers like an
+ELM327; on a PTY it replaces the adapter, so the bridge itself can be exercised.
+
+`mac/fsmac` is written so that sourcing it defines functions and does nothing else,
+which is what lets the unit tests call `verify_installer`, `bridge_up` and
+`check_manifest` directly. Every case in there is a bug that shipped at some point:
+the truncated-installer-that-still-looks-like-a-PE32, the state file that used to be
+`source`d, the live-pid-that-owns-no-listener, `2.3.9` sorting above `2.3.71`.
+
+The container tests also assert the noVNC origin lock in both directions — a foreign
+`Origin` must get `403`, and the real one must still get `101`.
+
 ## Verified on this machine
 
 - macOS 26.2, Apple Silicon (arm64), Docker Desktop 4.73.0
@@ -362,6 +384,8 @@ up to and including the adapter is proven.
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
 | `mac/forscan-installers.manifest` | known-good installer checksums |
+| `tests/elm327_sim.py` | ELM327 stand-in (TCP or PTY) so tests need no hardware |
+| `tests/run.sh` | syntax + shellcheck + unit + container tests |
 
 The Linux path (`Makefile`, `Dockerfile`, `*.sh`) still works and is left alone, with
 one exception: `fetch.sh` no longer passes `wget --no-check-certificate`, which

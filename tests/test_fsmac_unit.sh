@@ -1,0 +1,144 @@
+#!/bin/bash
+# Unit tests for the pure functions in mac/fsmac.
+#
+# mac/fsmac is written so that sourcing it defines functions and does nothing
+# else, which is what makes this possible without Docker, an adapter, or a car.
+#
+#   ./tests/test_fsmac_unit.sh
+#
+# Every case here corresponds to a bug that actually shipped at some point, so
+# please add to it rather than trimming it.
+set -uo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$TESTS_DIR/.." && pwd)"
+
+PASS=0
+FAIL=0
+ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
+check(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (got '$2', want '$3')"; fi; }
+
+TMP=$(mktemp -d)
+cleanup() {
+  [ -n "${LISTENER_PID:-}" ] && kill "$LISTENER_PID" 2>/dev/null
+  rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+# Point the library at a scratch state dir BEFORE sourcing - BRIDGE_STATE is
+# resolved at source time, and a test must never read or clobber a live bridge.
+export FSMAC_STATE_DIR="$TMP"
+# shellcheck source=../mac/fsmac
+. "$REPO/mac/fsmac"
+
+echo "verify_installer"
+# A truncated download keeps a valid PE32 header, so size is the real check.
+python3 - "$TMP" <<'PY'
+import struct, sys, os
+d = bytearray(b"\x00" * 0x200)
+d[0:2] = b"MZ"
+struct.pack_into("<I", d, 0x3c, 0x80)
+d[0x80:0x84] = b"PE\x00\x00"
+struct.pack_into("<HHIIIHH", d, 0x84, 0x014c, 1, 0, 0, 0, 0xE0, 0x0102)
+struct.pack_into("<H", d, 0x84 + 20, 0x010b)
+head = bytes(d)
+tmp = sys.argv[1]
+with open(os.path.join(tmp, "big.exe"), "wb") as fh:      # plausible installer
+    fh.write(head); fh.write(b"\x00" * (12_000_000 - len(head)))
+with open(os.path.join(tmp, "small.exe"), "wb") as fh:    # truncated, still PE32
+    fh.write(head)
+with open(os.path.join(tmp, "notpe.bin"), "wb") as fh:
+    fh.write(b"\x00" * 12_000_000)
+PY
+BIG_SIZE=$(stat -f%z "$TMP/big.exe")
+
+verify_installer "$TMP/nonexistent.exe";           check "missing file rejected"      "$?" "1"
+verify_installer "$TMP/notpe.bin";                 check "non-PE rejected"            "$?" "1"
+verify_installer "$TMP/small.exe";                 check "truncated PE32 rejected"    "$?" "1"
+verify_installer "$TMP/big.exe";                   check "plausible installer ok"     "$?" "0"
+verify_installer "$TMP/big.exe" "$BIG_SIZE";       check "exact size match ok"        "$?" "0"
+verify_installer "$TMP/big.exe" 99999999;          check "size mismatch rejected"     "$?" "1"
+verify_installer "$TMP/big.exe" "";                check "absent Content-Length ok"   "$?" "0"
+
+echo
+echo "check_manifest"
+MANIFEST="$TMP/manifest"
+KNOWN_SHA=$(shasum -a 256 "$TMP/big.exe" | awk '{print $1}')
+printf '# comment\n1.0.0  %s  %s\n' "$KNOWN_SHA" "$BIG_SIZE" > "$MANIFEST"
+
+out=$(manifest_entry 1.0.0)
+check "manifest_entry finds a known version" "$out" "$KNOWN_SHA $BIG_SIZE"
+out=$(manifest_entry 9.9.9)
+check "manifest_entry empty for unknown"     "$out" ""
+
+check_manifest 1.0.0 "$TMP/big.exe" >/dev/null 2>&1
+check "matching checksum accepted" "$?" "0"
+check_manifest 1.0.0 "$TMP/small.exe" >/dev/null 2>&1
+check "MISMATCHED checksum rejected" "$?" "1"
+check_manifest 9.9.9 "$TMP/big.exe" >/dev/null 2>&1
+check "unknown version warns but passes" "$?" "0"
+
+echo
+echo "bridge_up"
+STATE="$TMP/.obd-bridge.state"
+# Must live under /dev/ - bridge_up rejects anything else outright, so a temp
+# file cannot stand in here. /dev/null is always present and never opened.
+DEVSTUB=/dev/null
+
+bridge_up; check "no state file -> down" "$?" "1"
+
+# A listener owned by a known pid, so the lsof liveness check has something real
+# to find. This is the case that must PASS; everything else must fail closed.
+python3 -c "
+import socket,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+s.bind(('127.0.0.1',0)); s.listen(1)
+print(s.getsockname()[1], flush=True)
+time.sleep(120)
+" > "$TMP/port" &
+LISTENER_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$TMP/port" ] && break; sleep 0.2; done
+LISTEN_PORT=$(cat "$TMP/port")
+
+write_state() { printf '%s\n' "$@" > "$STATE"; }
+
+write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=$LISTEN_PORT" \
+            "BRIDGE_DEV=$DEVSTUB" "BRIDGE_BAUD=38400"
+bridge_up; check "live listener + real device -> up" "$?" "0"
+
+# Sourcing this file used to execute it. Any unknown key now rejects the lot.
+write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=$LISTEN_PORT" \
+            "BRIDGE_DEV=$DEVSTUB" "EVIL=\$(touch $TMP/pwned)"
+bridge_up; check "unknown key rejects the file" "$?" "1"
+[ -f "$TMP/pwned" ] && bad "state file was EXECUTED" || ok "state file was not executed"
+
+write_state "BRIDGE_PID=not-a-pid" "BRIDGE_PORT=$LISTEN_PORT" "BRIDGE_DEV=$DEVSTUB"
+bridge_up; check "non-numeric pid rejected" "$?" "1"
+
+write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=$LISTEN_PORT" "BRIDGE_DEV=/etc/passwd"
+bridge_up; check "device outside the expected shape rejected" "$?" "1"
+
+write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=$LISTEN_PORT" \
+            "BRIDGE_DEV=/dev/cu.definitely-not-plugged-in"
+bridge_up; check "vanished device -> down" "$?" "1"
+
+# pid 1 is alive but owns no listener on that port: kill -0 alone would pass it.
+write_state "BRIDGE_PID=1" "BRIDGE_PORT=$LISTEN_PORT" "BRIDGE_DEV=$DEVSTUB"
+bridge_up; check "live pid that owns no listener rejected" "$?" "1"
+
+write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=1" "BRIDGE_DEV=$DEVSTUB"
+bridge_up; check "wrong port rejected" "$?" "1"
+
+echo
+echo "version sort (2.3.9 must not beat 2.3.71)"
+newest=$(printf 'FORScanSetup2.3.9.release.exe\nFORScanSetup2.3.71.release.exe\nFORScanSetup2.3.65.release.exe\n' \
+  | grep -oiE 'FORScanSetup[0-9]+(\.[0-9]+)+\.release\.exe' \
+  | sed -E 's/FORScanSetup(.*)\.release\.exe/\1/I' \
+  | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1)
+check "numeric version sort" "$newest" "2.3.71"
+
+echo
+echo "----------------------------------------"
+printf 'passed %d, failed %d\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]
