@@ -67,7 +67,10 @@ And in your original terminal:
 ./mac/fsmac vnc        # opens Screen Sharing -> the FORScan window
 ```
 
-Browser alternative to `vnc`: <http://127.0.0.1:6081/vnc.html>
+**Open <http://127.0.0.1:6081/> first** — the helper page: Hardware ID with a
+working Copy button, live adapter/vehicle status, and the licence links.
+FORScan itself is one click from there, or directly at
+<http://127.0.0.1:6081/vnc.html>.
 
 Two things you will want within the first ten minutes:
 
@@ -349,11 +352,25 @@ Work down this list — the bridge is rarely the problem once `selftest` passes:
 > values after activating**, and note that the wine volume must survive too: `purge`
 > destroys it, licence included.
 
+### The helper page — <http://127.0.0.1:6081/>
+
+**If you only read one thing here, read this.** Open that URL and you get the
+Hardware ID with a **Copy** button that puts it on your real clipboard, a live
+adapter/vehicle status line, and the forscan.org licence links as ordinary links in
+your own browser. No terminal needed for any of it.
+
+It is deliberately the bare port, so `http://127.0.0.1:6081/` — the address you would
+guess — lands there rather than on a directory listing. `vnc.html` is one click away.
+
+Why it has to exist at all: the two controls below are dead ends *inside* FORScan's
+window, and this page is where they work instead.
+
 ### Two buttons in that dialog do not work, and cannot
 
 FORScan's licence screen has a **Copy to Clipboard** button next to the Hardware ID
 and an **Obtain free trial license** link. Both are dead ends in a container, for
-different reasons — so there is a `fsmac` command for each.
+different reasons — the helper page above solves both; these are the terminal
+equivalents.
 
 **`Copy to Clipboard`** copies into *wine's* clipboard. To become something you can
 paste on the Mac, that has to cross wine → X11 → RFB → your VNC client → macOS. The
@@ -565,6 +582,7 @@ up to and including the adapter is proven.
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
 | `mac/url-handler.sh` | installed as `xdg-open`; records the URLs FORScan clicks |
+| `mac/index.html` | the helper page served at `:6081/` (Hardware ID, status, links) |
 | `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
 | `shared/license/` | drop the licence key here — appears as drive `L:` (gitignored) |
 | `~/Downloads` | mounted read-only as drive `D:` (`FORSCAN_HOST_DIR` to change) |

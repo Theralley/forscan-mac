@@ -406,9 +406,13 @@ cmd_run() {
   done
   [ "$i" -lt 150 ] || info "window not detected yet - it may still be starting (emulation is slow)"
 
-  info "VNC:     vnc://127.0.0.1:$VNC_PORT      (./mac/fsmac vnc)"
-  info "browser: http://127.0.0.1:$NOVNC_PORT/vnc.html"
-  info "logs:    ./mac/fsmac logs"
+  # The helper page goes first deliberately: it is the only one of these that
+  # someone who never opens a terminal can use, and it carries the Hardware ID
+  # copy button and the forscan.org links that FORScan's own window cannot open.
+  info "START HERE: http://127.0.0.1:$NOVNC_PORT/     (Hardware ID, status, licence links)"
+  info "FORScan:    http://127.0.0.1:$NOVNC_PORT/vnc.html"
+  info "native VNC: vnc://127.0.0.1:$VNC_PORT      (./mac/fsmac vnc - better clipboard)"
+  info "logs:       ./mac/fsmac logs"
 }
 
 cmd_logs() { need_docker; docker logs -f "$CONTAINER"; }

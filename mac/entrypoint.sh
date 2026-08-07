@@ -149,6 +149,46 @@ else
   log "WARN: $HOST_LOGDIR not writable - FORScan log stays inside the wine volume"
 fi
 
+# ------------------------------------------------- landing-page state --------
+# Feeds http://127.0.0.1:6081/ (mac/index.html) so someone who never opens a
+# terminal can still copy the Hardware ID and reach forscan.org - the two things
+# FORScan's own window cannot do from inside a container.
+#
+# Only state.json is writable by this user; the rest of the noVNC web root stays
+# root-owned, so nothing in here can rewrite the client that serves it.
+STATE_JSON=/usr/share/novnc/state.json
+FS_LOG_FILE="$HOST_LOGDIR/FORScan.log"
+
+# The log is attacker-adjacent input as far as this page is concerned: it is
+# written by a closed-source binary and the result is interpolated into JSON and
+# rendered in a browser. Strip control characters, quotes and backslashes so
+# nothing can terminate the string early, and cap the length.
+json_safe() {
+  printf '%s' "$1" | tr -d '\000-\037"\\' | cut -c1-120
+}
+
+if [ -w "$STATE_JSON" ]; then
+  ( while true; do
+      hw=""; adapter=""; vehicle=""
+      if [ -f "$FS_LOG_FILE" ]; then
+        hw=$(grep -oh 'Hardware Id: .*' "$FS_LOG_FILE" 2>/dev/null \
+             | tail -1 | sed 's/^Hardware Id: //' | tr -d '\r')
+        adapter=$(grep -ohE 'Adapter found on [^ ]+, [0-9]+ bps|ELM327 detected!|No ELM on [^ ]+' \
+                  "$FS_LOG_FILE" 2>/dev/null | tail -1 | tr -d '\r')
+        vehicle=$(grep -ohE 'Unable to find PCM|Vehicle is identified[^,]*|VIN: [A-Z0-9]+' \
+                  "$FS_LOG_FILE" 2>/dev/null | tail -1 | tr -d '\r')
+      fi
+      # One printf, so a reader is unlikely to catch a half-written file; the
+      # page retries on a parse error anyway.
+      printf '{"hwid":"%s","adapter":"%s","vehicle":"%s"}\n' \
+        "$(json_safe "$hw")" \
+        "$(json_safe "${adapter:-waiting…}")" \
+        "$(json_safe "${vehicle:-not connected yet}")" > "$STATE_JSON" 2>/dev/null
+      sleep 3
+    done ) &
+  log "helper page on :6080 - Hardware ID, status and the forscan.org links"
+fi
+
 # --------------------------------------------------------- licence drop ------
 # "Load license key" opens a Windows file dialog, and the only paths it can see
 # are wine drives. Without this, a key file sitting on the Mac is reachable only

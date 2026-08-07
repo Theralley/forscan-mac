@@ -51,6 +51,17 @@ RUN export uid=1000 gid=1000 && \
 COPY mac/url-handler.sh /usr/bin/xdg-open
 RUN chmod +x /usr/bin/xdg-open
 
+# Landing page at http://127.0.0.1:6081/ - websockify serves this directory, and
+# there was no index.html, so the bare port only gave a file listing.
+#
+# Only state.json is handed to the app user. The rest of the web root stays
+# root-owned so nothing running as `forscan` can rewrite the noVNC client that
+# is about to be served to a browser.
+COPY mac/index.html /usr/share/novnc/index.html
+RUN touch /usr/share/novnc/state.json \
+    && chown 1000:1000 /usr/share/novnc/state.json \
+    && chmod 644 /usr/share/novnc/state.json
+
 COPY --chown=1000:1000 mac/entrypoint.sh /home/forscan/entrypoint.sh
 RUN chmod +x /home/forscan/entrypoint.sh
 

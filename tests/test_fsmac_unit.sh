@@ -181,6 +181,42 @@ check "staged key is not world-readable" "$(stat -f%Lp "$LICENSE_DIR/my.key" 2>/
 check "missing source rejected" "$?" "1"
 
 echo
+echo "landing page (mac/index.html)"
+PAGE="$REPO/mac/index.html"
+# The Hardware ID and status strings come from a log written by a closed-source
+# binary and are rendered in a browser. textContent does not parse HTML;
+# innerHTML would execute an injected <script>. This is the property that makes
+# the json_safe() stripping in the entrypoint a second line of defence rather
+# than the only one, so it is pinned here.
+inner=$(grep -c 'innerHTML' "$PAGE" || true)
+check "page never assigns innerHTML" "$inner" "0"
+# Each value that comes from the log must go through textContent, checked by
+# name rather than by counting occurrences - a count breaks the moment anyone
+# adds an unrelated one.
+for field in hwid adapter vehicle; do
+  check "\$('$field') set via textContent" \
+        "$(grep -c "\$('$field').textContent" "$PAGE")" "1"
+done
+# A missing rel=noopener on target=_blank hands the opened page a window.opener
+# handle back into this one.
+tb=$(grep -c 'target="_blank"' "$PAGE")
+no=$(grep -c 'rel="noopener noreferrer"' "$PAGE")
+check "every target=_blank carries rel=noopener" "$tb" "$no"
+
+# json_safe is what keeps a hostile log line from breaking out of the JSON
+# string. Same implementation as the entrypoint.
+json_safe_test() { printf '%s' "$1" | tr -d '\000-\037"\\' | cut -c1-120; }
+out=$(json_safe_test 'EVIL","adapter":"x')
+check "quotes stripped from JSON values" "$out" 'EVIL,adapter:x'
+out=$(json_safe_test 'a\b"c')
+check "backslashes stripped too" "$out" 'abc'
+out=$(json_safe_test "$(printf 'a\tb')")
+check "control characters stripped" "$out" 'ab'
+# tr -d '\n' because cut appends one, which would make this read 121.
+out=$(json_safe_test "$(python3 -c 'print("x"*300, end="")')" | tr -d '\n' | wc -c | tr -d ' ')
+check "over-long values truncated" "$out" "120"
+
+echo
 echo "hwid / open"
 FSLOG="$TMP/FORScan.log"
 printf 'x [GUI Main Window] Hardware Id: uMmb+bE2PgLvozna\r\n' > "$FSLOG"

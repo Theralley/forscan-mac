@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>FORScan on macOS</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Landing page at http://127.0.0.1:6081/ - served from the noVNC web root.
+
+  This page exists because two things FORScan needs you to do cannot be done from
+  inside its own window in a container:
+
+  * Copying the Hardware ID. FORScan's own button copies into wine's clipboard,
+    which has to cross wine -> X11 -> RFB -> the VNC client -> macOS. noVNC parks
+    incoming clipboard text in a sidebar panel rather than the system clipboard,
+    because a web page cannot write the system clipboard without a user gesture.
+    Here there IS a user gesture - you clicking Copy - so navigator.clipboard
+    works. http://127.0.0.1 and http://localhost count as secure contexts.
+
+  * Opening forscan.org links. Inside the container those go to wine's
+    winebrowser, which has no browser to hand them to. On this page they are
+    ordinary links in your own browser, so they simply work.
+
+  Values come from mac/entrypoint.sh, which parses FORScan's log into state.json.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --fg: #14161a; --muted: #5c6370;
+    --line: #dfe3e8; --accent: #1f6feb; --ok: #1a7f37; --warn: #9a6700;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0d1117; --card:#161b22; --fg:#e6edf3; --muted:#8b949e;
+            --line:#30363d; --accent:#4493f8; --ok:#3fb950; --warn:#d29922; }
+  }
+  :root[data-theme="dark"] {
+    --bg:#0d1117; --card:#161b22; --fg:#e6edf3; --muted:#8b949e;
+    --line:#30363d; --accent:#4493f8; --ok:#3fb950; --warn:#d29922;
+  }
+  :root[data-theme="light"] {
+    --bg:#f6f7f9; --card:#fff; --fg:#14161a; --muted:#5c6370;
+    --line:#dfe3e8; --accent:#1f6feb; --ok:#1a7f37; --warn:#9a6700;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem; background: var(--bg); color: var(--fg);
+    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main { max-width: 44rem; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { color: var(--muted); margin: 0 0 1.75rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 1.25rem; margin-bottom: 1rem;
+  }
+  h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em;
+       color: var(--muted); margin: 0 0 .75rem; font-weight: 600; }
+  .hwid-row { display: flex; gap: .6rem; align-items: stretch; flex-wrap: wrap; }
+  #hwid {
+    flex: 1 1 16rem; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 1.15rem; padding: .6rem .75rem; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 7px; overflow-x: auto;
+    white-space: nowrap; display: flex; align-items: center;
+  }
+  button, .btn {
+    font: inherit; font-weight: 500; padding: .6rem 1.1rem; border-radius: 7px;
+    border: 1px solid var(--accent); background: var(--accent); color: #fff;
+    cursor: pointer; text-decoration: none; display: inline-flex;
+    align-items: center; white-space: nowrap;
+  }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .btn.secondary { background: transparent; color: var(--accent); }
+  .status { display: flex; gap: .5rem; align-items: baseline; margin: .35rem 0; }
+  .status b { font-weight: 600; min-width: 6.5rem; color: var(--muted);
+              font-size: .85rem; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  ol { margin: .5rem 0 0; padding-left: 1.25rem; }
+  li { margin: .3rem 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+         background: var(--bg); padding: .12em .4em; border-radius: 4px;
+         border: 1px solid var(--line); font-size: .9em; }
+  .muted { color: var(--muted); font-size: .88rem; }
+  a { color: var(--accent); }
+</style>
+
+<main>
+  <h1>FORScan on macOS</h1>
+  <p class="sub">Helper page — the things that don't work from inside FORScan's own window.</p>
+
+  <div class="card">
+    <h2>Hardware ID</h2>
+    <div class="hwid-row">
+      <div id="hwid">waiting for FORScan to start…</div>
+      <button id="copy" disabled>Copy</button>
+    </div>
+    <p class="muted" id="hwid-note" style="margin:.7rem 0 0">
+      Your licence is bound to this value. It is stable across restarts —
+      <code>fsmac</code> pins the container's MAC and hostname so it cannot drift.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Status</h2>
+    <div class="status"><b>Adapter</b><span id="adapter" class="muted">…</span></div>
+    <div class="status"><b>Vehicle</b><span id="vehicle" class="muted">…</span></div>
+    <p class="muted" style="margin:.7rem 0 0">
+      Read from FORScan's own log. <code>./mac/fsmac fslog -f</code> shows it live.
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>Licence</h2>
+    <p style="margin:0 0 .8rem">
+      <a class="btn" href="https://forscan.org/support/prepare_trial_el_request.php?lang=en"
+         target="_blank" rel="noopener noreferrer">Request a free trial licence</a>
+      <a class="btn secondary" href="https://forscan.org/licenses.html"
+         target="_blank" rel="noopener noreferrer">Buy a licence</a>
+    </p>
+    <p class="muted" style="margin:0">
+      These are the links behind FORScan's own “Obtain free trial license”, which
+      cannot open a browser from inside the container. Once you have the key file:
+    </p>
+    <ol>
+      <li>Leave it in your Mac's <b>Downloads</b> folder.</li>
+      <li>In FORScan click <b>Load license key</b>.</li>
+      <li>Pick drive <code>D:</code> — that is your Downloads folder, read-only.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>FORScan</h2>
+    <p style="margin:0">
+      <a class="btn" href="vnc.html">Open FORScan</a>
+      <a class="btn secondary" href="vnc_lite.html">Lite client</a>
+    </p>
+  </div>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let hwid = null;
+
+  // FORScan writes its log continuously; the entrypoint distils the interesting
+  // lines into state.json. Polling is fine - this is localhost and the file is
+  // a few dozen bytes.
+  async function refresh() {
+    try {
+      const r = await fetch('state.json?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return;
+      const s = await r.json();
+
+      if (s.hwid && s.hwid !== hwid) {
+        hwid = s.hwid;
+        $('hwid').textContent = hwid;
+        $('copy').disabled = false;
+      }
+      if (s.adapter) {
+        $('adapter').textContent = s.adapter;
+        $('adapter').className = /found|detected/i.test(s.adapter) ? 'ok' : 'warn';
+      }
+      if (s.vehicle) {
+        $('vehicle').textContent = s.vehicle;
+        $('vehicle').className = /unable|no /i.test(s.vehicle) ? 'warn' : 'ok';
+      }
+    } catch (e) { /* container restarting - the next tick picks it up */ }
+  }
+
+  $('copy').addEventListener('click', async () => {
+    if (!hwid) return;
+    const btn = $('copy');
+    try {
+      // Works because this is a real user gesture on a secure context
+      // (127.0.0.1/localhost count as secure). This is precisely what FORScan's
+      // own copy button cannot achieve through the VNC clipboard.
+      await navigator.clipboard.writeText(hwid);
+      btn.textContent = 'Copied';
+    } catch (e) {
+      // Older browsers, or clipboard permission denied: select it so ⌘C works.
+      const r = document.createRange();
+      r.selectNodeContents($('hwid'));
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      btn.textContent = 'Press ⌘C';
+    }
+    setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
+  });
+
+  refresh();
+  setInterval(refresh, 3000);
+</script>
