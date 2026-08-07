@@ -139,6 +139,8 @@ position.
 | `logs` / `status` | follow the container log / show current state |
 | `fslog [-f] [-a] [N]` | FORScan's **own** log — why it did or did not connect |
 | `license [file]` | show the Hardware ID / stage a licence key for `Load license key` |
+| `hwid` | Hardware ID → the macOS clipboard (FORScan's own copy button cannot) |
+| `open` | open the link FORScan last tried to open, in the Mac's browser |
 | `shell` | bash inside the container, for debugging |
 | `winecfg` | wine settings GUI — **kills any running container** |
 | `clean` | remove container + image. **Keeps** the wine volume and your licence |
@@ -347,6 +349,46 @@ Work down this list — the bridge is rarely the problem once `selftest` passes:
 > values after activating**, and note that the wine volume must survive too: `purge`
 > destroys it, licence included.
 
+### Two buttons in that dialog do not work, and cannot
+
+FORScan's licence screen has a **Copy to Clipboard** button next to the Hardware ID
+and an **Obtain free trial license** link. Both are dead ends in a container, for
+different reasons — so there is a `fsmac` command for each.
+
+**`Copy to Clipboard`** copies into *wine's* clipboard. To become something you can
+paste on the Mac, that has to cross wine → X11 → RFB → your VNC client → macOS. The
+server half works (verified: text set on the X11 clipboard arrives at a connected VNC
+client as `ServerCutText`). The last hop is the problem — **noVNC parks incoming
+clipboard text in its sidebar panel** rather than the system clipboard, because a web
+page cannot write the system clipboard without a user gesture. Use instead:
+
+```bash
+./mac/fsmac hwid        # prints it AND puts it on the macOS clipboard via pbcopy
+```
+
+That reads the ID out of FORScan's log and never touches the VNC clipboard at all.
+(`./mac/fsmac vnc` — macOS Screen Sharing — does sync the system clipboard properly
+if you want general copy/paste; the browser is the limited one.)
+
+**`Obtain free trial license`** goes through wine's `winebrowser`, which shells out to
+`xdg-open`. There is no browser in the container, so the click was a silent no-op —
+nothing happened and nothing said why. The image now ships an `xdg-open` shim that
+records the URL instead:
+
+```bash
+./mac/fsmac open        # opens that link in your Mac's real browser
+```
+
+Shipping a browser into the container would mean looking at a second browser through
+a VNC session inside the browser you already have open. The shim deliberately does
+**not** open the host browser by itself either — that would let anything in the
+container pop arbitrary URLs on your Mac, and FORScan is a closed-source binary. One
+explicit command is the price of that boundary, and `open` refuses anything that is
+not `http(s)`.
+
+Together, the trial-licence flow is: `fsmac hwid` (ID on your clipboard) →
+`fsmac open` (forscan.org's request form) → paste.
+
 ### Loading the key
 
 Click **Load license key** and pick the file straight out of your Mac's Downloads
@@ -504,6 +546,11 @@ The container tests also assert the noVNC origin lock in both directions — a f
   `dir D:\` lists the Mac's Downloads folder
 - `D:` is genuinely read-only — a direct write and a write through wine are both
   refused, and nothing appeared on the host
+- **X11 → VNC clipboard works**: text set on the container's clipboard arrives at a
+  connected RFB client as `ServerCutText`. The break is the browser's system-clipboard
+  restriction, not the server
+- **FORScan's links are captured**: `wine start <url>` reaches the `xdg-open` shim and
+  the URL lands in `shared/logs/urls.log` on the Mac
 
 Not yet verified: **a live vehicle** — module scan, DTC read, live data. Everything
 up to and including the adapter is proven.
@@ -517,6 +564,7 @@ up to and including the adapter is proven.
 | `mac/entrypoint.sh` | starts X/VNC, wires the serial bridge, runs FORScan |
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
 | `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
+| `mac/url-handler.sh` | installed as `xdg-open`; records the URLs FORScan clicks |
 | `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
 | `shared/license/` | drop the licence key here — appears as drive `L:` (gitignored) |
 | `~/Downloads` | mounted read-only as drive `D:` (`FORSCAN_HOST_DIR` to change) |

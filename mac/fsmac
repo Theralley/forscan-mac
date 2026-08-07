@@ -22,6 +22,8 @@
 #   ./mac/fsmac logs             follow the container log
 #   ./mac/fsmac fslog [-f] [-a]  FORScan's own log - why it did or did not connect
 #   ./mac/fsmac license [file]   show the Hardware ID / stage a licence key file
+#   ./mac/fsmac hwid             Hardware ID -> the macOS clipboard (pbcopy)
+#   ./mac/fsmac open             open the link FORScan last tried to open
 #   ./mac/fsmac stop             stop a running FORScan container
 #   ./mac/fsmac clean            remove container + image (keeps the wine volume)
 #   ./mac/fsmac purge            remove everything including the wine prefix volume
@@ -646,6 +648,48 @@ cmd_license() {
   fi
 }
 
+# The Hardware ID, straight onto the Mac's clipboard.
+#
+# FORScan's own "Copy to Clipboard" button copies into WINE's clipboard, which
+# then has to cross wine -> X11 -> RFB -> your VNC client -> macOS before it is
+# anything you can paste. noVNC in particular parks incoming clipboard text in a
+# sidebar panel rather than the system clipboard, because a web page cannot write
+# the system clipboard without a user gesture. So the button appears broken.
+#
+# This sidesteps that whole chain: the ID is in FORScan's log, and pbcopy is
+# right here on the host.
+cmd_hwid() {
+  local hwid
+  hwid=$(grep -oh 'Hardware Id: .*' "$FSLOG" 2>/dev/null | tr -d '\r' | tail -1)
+  hwid="${hwid#Hardware Id: }"
+  [ -n "$hwid" ] || die "no Hardware ID in the log yet - start FORScan once with './mac/fsmac run'"
+  printf '%s\n' "$hwid"
+  if command -v pbcopy >/dev/null 2>&1; then
+    printf '%s' "$hwid" | pbcopy && info "copied to the macOS clipboard - just paste it"
+  fi
+}
+
+# URLs FORScan tried to open. Its links go through wine's winebrowser, which
+# finds our /usr/bin/xdg-open shim and records them here rather than vanishing.
+URL_LOG="$REPO_DIR/shared/logs/urls.log"
+cmd_open() {
+  [ -f "$URL_LOG" ] || die "no links recorded yet.
+Click a link in FORScan first ('Obtain free trial license', 'Lost your Activation
+Code?'), then run this again."
+
+  local url
+  url=$(tail -1 "$URL_LOG" | cut -f2 | tr -d '\r')
+  # Only ever hand http(s) to `open`. This value originates inside the container,
+  # and `open` will happily launch a file:// path or a registered app scheme.
+  case "$url" in
+    https://*|http://*) ;;
+    *) die "last recorded link is not http(s), refusing to open it: $url" ;;
+  esac
+
+  info "opening on your Mac: $url"
+  open "$url" || die "could not open it - copy the URL above into your browser"
+}
+
 cmd_shell() {
   need_docker
   ensure_network
@@ -718,6 +762,7 @@ case "${1:-}" in
   doctor) cmd_doctor ;; logs) cmd_logs ;; test) cmd_test "${2:-}" ;;
   fslog) shift; cmd_fslog "$@" ;;
   license) cmd_license "${2:-}" ;;
+  hwid) cmd_hwid ;; open) cmd_open ;;
   resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;
   *) awk 'NR>1 && /^#/ {sub(/^# ?/,""); print; next} NR>1 {exit}' "${BASH_SOURCE[0]}" ;;

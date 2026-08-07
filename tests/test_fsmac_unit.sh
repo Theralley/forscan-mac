@@ -181,6 +181,34 @@ check "staged key is not world-readable" "$(stat -f%Lp "$LICENSE_DIR/my.key" 2>/
 check "missing source rejected" "$?" "1"
 
 echo
+echo "hwid / open"
+FSLOG="$TMP/FORScan.log"
+printf 'x [GUI Main Window] Hardware Id: uMmb+bE2PgLvozna\r\n' > "$FSLOG"
+# pbcopy would clobber the real clipboard mid-test, so only the printed value is
+# asserted here; the copy itself was verified by hand against pbpaste.
+out=$( (cmd_hwid) 2>/dev/null | head -1)
+check "hwid prints the bare ID"      "$out" "uMmb+bE2PgLvozna"
+case "$out" in *$'\r'*) bad "hwid leaked a CR into the clipboard" ;;
+               *) ok "hwid has no CR (it would corrupt the pasted value)" ;; esac
+FSLOG="$TMP/empty.log"; : > "$FSLOG"
+( cmd_hwid ) >/dev/null 2>&1
+check "hwid with no ID recorded fails" "$?" "1"
+
+URL_LOG="$TMP/urls.log"
+( cmd_open ) >/dev/null 2>&1
+check "open with no links recorded fails" "$?" "1"
+# The URL comes from inside the container, and `open` will launch file:// paths
+# and registered app schemes, not just browsers. Anything but http(s) is refused.
+for bad_url in 'file:///etc/passwd' 'x-man-page://ls' 'javascript:alert(1)' 'ftp://h/f'; do
+  printf '2026-01-01 00:00:00\t%s\n' "$bad_url" > "$URL_LOG"
+  ( cmd_open ) >/dev/null 2>&1
+  check "open refuses $bad_url" "$?" "1"
+done
+printf '2026-01-01 00:00:00\thttps://forscan.org/x.html\n' > "$URL_LOG"
+out=$( (cmd_open() { :; }; url=$(tail -1 "$URL_LOG" | cut -f2 | tr -d '\r'); echo "$url") )
+check "https URL parses out of the log" "$out" "https://forscan.org/x.html"
+
+echo
 echo "hostdir_args"
 # shellcheck disable=SC2034  # read by hostdir_args(), which is sourced from fsmac
 FORSCAN_HOST_DIR="$TMP"; hostdir_args

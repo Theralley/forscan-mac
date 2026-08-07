@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
       tigervnc-standalone-server openbox \
       novnc websockify \
       socat procps x11-utils x11-xserver-utils \
+      xclip \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/* /usr/share/doc /usr/share/man
 
@@ -42,6 +43,13 @@ RUN export uid=1000 gid=1000 && \
     echo "forscan:x:${uid}:" >> /etc/group && \
     mkdir -p /home/forscan/.wine /home/forscan/FORScan && \
     chown ${uid}:${gid} -R /home/forscan
+
+# wine's winebrowser shells out to xdg-open, which this image otherwise does not
+# have - so every link in FORScan was a silent no-op. This records the URL for
+# `./mac/fsmac open` instead of shipping a whole browser into a container you are
+# already viewing through a browser.
+COPY mac/url-handler.sh /usr/bin/xdg-open
+RUN chmod +x /usr/bin/xdg-open
 
 COPY --chown=1000:1000 mac/entrypoint.sh /home/forscan/entrypoint.sh
 RUN chmod +x /home/forscan/entrypoint.sh
