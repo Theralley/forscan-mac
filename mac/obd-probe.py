@@ -25,8 +25,10 @@ import sys
 import termios
 import time
 
-# ELMconfig/VINT adapters are 500k; the rest are common ELM327 clone rates.
-CANDIDATE_BAUDS = [500000, 115200, 38400, 9600, 230400, 57600, 2000000, 1000000]
+# 38400 first: that is the measured rate of a real bbfly VINT-TT55502, despite
+# listings advertising "500 kbit/s" (which is the CAN bus speed, not the serial
+# link). 500000 is kept in the list because some adapters genuinely do use it.
+CANDIDATE_BAUDS = [38400, 115200, 500000, 9600, 230400, 57600, 2000000, 1000000]
 
 # Noise on /dev/cu.* that is never an OBD adapter.
 NOISE = re.compile(r"Bluetooth|debug-console|wlan-debug|JBL|AirPods|Elite", re.I)

@@ -18,8 +18,11 @@ RUN dpkg --add-architecture i386
 # so a VNC client can change the resolution live. Xvfb cannot, which would make
 # the noVNC resolution control inert. openbox gives windows titlebars so they can
 # actually be moved and maximised once the desktop is bigger.
+# No wget here: unlike the Linux path, the installer is downloaded on the host
+# (mac/fsmac fetch) and bind-mounted in, so nothing in the image fetches it.
+# ca-certificates stays - FORScan itself makes HTTPS calls for licensing.
 RUN apt-get update && apt-get install --no-install-recommends -y \
-      ca-certificates wget \
+      ca-certificates \
       wine wine32 winbind \
       tigervnc-standalone-server openbox \
       novnc websockify \

@@ -10,10 +10,12 @@ all credit for the original Docker/wine approach goes there.
 > |---|---|
 > | Builds and runs on Apple Silicon | ✅ verified |
 > | FORScan 2.3.71 installs, GUI renders | ✅ verified |
-> | Serial chain (container → TCP → serial) | ✅ verified against a simulated ELM327 |
-> | Real OBD adapter on a real vehicle | ⏳ **not yet tested — this is the current aim** |
+> | Serial chain (container → TCP → serial) | ✅ verified |
+> | **Real bbfly VINT-TT55502 adapter** | ✅ **verified — `ELM327 v1.5` over the full chain** |
+> | Live vehicle: modules, DTCs, live data | ⏳ not yet tested |
 >
-> Treat it as experimental until that last row is ticked.
+> The adapter talks to FORScan through the bridge. What remains untested is a real
+> car on the other end of it.
 
 Adaptation of [shiocd/forscan-linux](https://github.com/shiocd/forscan-linux) for
 Apple Silicon Macs. Upstream targets x86-64 Linux and makes three assumptions that
@@ -115,12 +117,17 @@ this setup. Three things make it viable:
   variants (genuine FTDI FT232RL + PIC18F2580, and CH340 + PIC 25K80); both are
   covered natively. Nothing from bbflyobd.com's download page is needed on a Mac —
   it only carries Windows ELMConfig software and PDF user guides.
-- **500000 baud is reachable.** These adapters run the USB-serial link at 500 kbit/s,
-  a non-standard rate. macOS uses literal `speed_t` values (`B115200 == 115200`), so
-  the rate is expressible — but socat rejects the `b500000` shorthand because macOS
-  has no `B500000` constant. The bridge therefore uses `ispeed=/ospeed=`, which is
-  accepted. `obd-probe.py` additionally falls back to the IOKit `IOSSIOSPEED` ioctl
-  (`0x80085402`, verified against `<IOKit/serial/ioss.h>`).
+- **The baud rate is 38400 — *not* the advertised 500 kbit/s.** Every listing for
+  this adapter says "constant speed 500kbit/s". That is the **CAN bus** speed, not
+  the USB-serial link. Measured on real hardware, the serial link answers at
+  **38400**; at 500000 you get silence. This is exactly why `obd-probe.py` exists —
+  trust it over the marketing copy.
+
+  Non-standard rates are still supported for adapters that genuinely use them: macOS
+  uses literal `speed_t` values (`B115200 == 115200`), so 500000 is expressible, but
+  socat rejects the `b500000` shorthand (macOS has no `B500000` constant). The bridge
+  therefore uses `ispeed=/ospeed=`, and `obd-probe.py` falls back to the IOKit
+  `IOSSIOSPEED` ioctl (`0x80085402`, verified against `<IOKit/serial/ioss.h>`).
 
 ### Bringing up an adapter
 

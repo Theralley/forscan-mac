@@ -1,0 +1,19 @@
+# The build context is uploaded to the Docker daemon on every build. Without
+# this, cache/ alone made that 46 MB per build for no reason: the FORScan
+# installer is never COPYed into the image, it is bind-mounted at run time.
+cache/
+.git/
+.github/
+.omc/
+shared/
+
+# Runtime state, never needed at build time
+.obd-bridge.state
+.obd-baud
+
+# Docs
+*.md
+
+__pycache__/
+*.pyc
+.DS_Store

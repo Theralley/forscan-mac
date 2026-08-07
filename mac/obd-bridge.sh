@@ -37,14 +37,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Baud precedence: --baud > $OBD_BAUD > whatever obd-probe.py discovered > 500000.
-# ELMconfig-style adapters (bbfly VINT-TT55502 and relatives) run their USB-serial
-# link at 500000; standard ELM327 clones are usually 38400 or 115200.
+# Baud precedence: --baud > $OBD_BAUD > whatever obd-probe.py discovered > 38400.
+#
+# 38400 is the measured rate of a real bbfly VINT-TT55502. Note that the product
+# listings advertise "constant 500 kbit/s" - that is the CAN bus speed, NOT the
+# USB-serial baud rate, and using it gets you silence. Always trust obd-probe.py
+# over the marketing copy.
 if [ -z "$BAUD" ] && [ -f "$REPO_DIR/.obd-baud" ]; then
   BAUD=$(tr -dc '0-9' < "$REPO_DIR/.obd-baud")
   [ -n "$BAUD" ] && echo "using ${BAUD} baud (remembered by obd-probe.py)"
 fi
-BAUD="${BAUD:-500000}"
+BAUD="${BAUD:-38400}"
 
 if ! command -v socat >/dev/null 2>&1; then
   echo "socat not found. Install it with:  brew install socat" >&2
@@ -54,10 +57,20 @@ fi
 if [ -z "$DEV" ]; then
   # OBD adapters enumerate as usbserial (FTDI/CH340/CP210x) or usbmodem (CDC).
   # NB: kept POSIX-ish - macOS still ships bash 3.2, so no mapfile/readarray.
-  CANDIDATES=$(ls /dev/cu.* 2>/dev/null \
-    | grep -viE 'Bluetooth|debug-console|wlan-debug|JBL|AirPods|Elite' \
-    | grep -iE 'usbserial|usbmodem|SLAB|wchusbserial|OBDLink' || true)
-  COUNT=$(printf '%s\n' "$CANDIDATES" | grep -c . || true)
+  CANDIDATES=""
+  COUNT=0
+  for d in /dev/cu.*; do
+    [ -e "$d" ] || continue
+    case "$d" in
+      *Bluetooth*|*debug-console*|*wlan-debug*|*JBL*|*AirPods*|*Elite*) continue ;;
+      # NB: *usbserial* already covers wchusbserial (CH340)
+      *usbserial*|*usbmodem*|*SLAB*|*OBDLink*)
+        CANDIDATES="${CANDIDATES}${d}
+"
+        COUNT=$((COUNT + 1)) ;;
+    esac
+  done
+  CANDIDATES=$(printf '%s' "$CANDIDATES")   # drop the trailing newline
 
   if [ "$COUNT" -eq 0 ]; then
     echo "No USB serial adapter found under /dev/cu.*" >&2

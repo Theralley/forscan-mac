@@ -40,7 +40,7 @@ OBD_PORT="${OBD_PORT:-7799}"
 BRIDGE_STATE=".obd-bridge.state"
 FORSCAN_URL_BASE="https://forscan.org"
 
-cd "$REPO_DIR"
+cd "$REPO_DIR" || { echo "error: cannot enter $REPO_DIR" >&2; exit 1; }
 
 die() { echo "error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -59,6 +59,7 @@ BRIDGE_DEV=""
 bridge_up() {
   [ -f "$BRIDGE_STATE" ] || return 1
   BRIDGE_PID=""; BRIDGE_PORT=""; BRIDGE_DEV=""; BRIDGE_BAUD=""
+  # shellcheck source=/dev/null  # written by mac/obd-bridge.sh at run time
   . "$BRIDGE_STATE"
   [ -n "$BRIDGE_PID" ] || return 1
   kill -0 "$BRIDGE_PID" 2>/dev/null || return 1     # stale file, bridge died
@@ -319,10 +320,16 @@ cmd_doctor() {
   else echo "missing"; fail=1; fi
 
   printf "%-26s " "USB serial adapters"
-  local devs
-  devs=$(ls /dev/cu.* 2>/dev/null | grep -iE 'usbserial|usbmodem|SLAB|wchusbserial' \
-         | grep -viE 'Bluetooth|debug|wlan' | tr '\n' ' ')
-  if [ -n "$devs" ]; then echo "$devs"; else echo "none plugged in"; fi
+  local devs="" d
+  for d in /dev/cu.*; do
+    [ -e "$d" ] || continue
+    case "$d" in
+      *Bluetooth*|*debug*|*wlan*|*JBL*|*AirPods*) continue ;;
+      # NB: *usbserial* already covers wchusbserial (CH340)
+      *usbserial*|*usbmodem*|*SLAB*) devs="$devs $d" ;;
+    esac
+  done
+  if [ -n "$devs" ]; then echo "${devs# }"; else echo "none plugged in"; fi
 
   printf "%-26s " "OBD bridge"
   if bridge_up; then echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?})"; else echo "down"; fi

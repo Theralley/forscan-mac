@@ -6,10 +6,11 @@ tested on a Mac.**
 
 ### 👉 Mac users: read **[README-mac.md](README-mac.md)** — not the Linux instructions below.
 
-**Status:** the software side is working and verified on macOS 26 / M-series —
-FORScan 2.3.71 installs and its GUI runs, and the full serial chain passes
-end-to-end against a simulated ELM327. **Not yet tested against a real OBD adapter
-on a real vehicle** — that is the current aim. Treat it as experimental.
+**Status:** working and verified on macOS 26 / M-series. FORScan 2.3.71 installs and
+its GUI runs, and a **real bbfly VINT-TT55502 adapter answers `ELM327 v1.5` through
+the full chain** (macOS serial → socat → TCP → Docker → wine `COM1`). Still untested:
+a live vehicle on the other end — modules, DTCs and live data. Treat it as
+experimental.
 
 Upstream's Linux setup does not work as-is on a Mac: the host is arm64, there is no
 X11 socket to forward, and Docker Desktop has no USB passthrough. `Dockerfile.mac`

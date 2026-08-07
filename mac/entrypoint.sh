@@ -138,20 +138,40 @@ case "$MODE" in
     # Python rather than socat: the fd must stay open across write-then-read.
     # Piping into socat closes the slave on EOF and races the reply away.
     RESP=$(python3 - <<'PY'
-import os, select, sys, time
+import os, re, select, sys, time
+
 fd = os.open("/home/forscan/com1", os.O_RDWR | os.O_NOCTTY)
-os.write(fd, b"ATI\r")
-buf, deadline = b"", time.time() + 4
-while time.time() < deadline:
-    r, _, _ = select.select([fd], [], [], 0.3)
-    if r:
-        chunk = os.read(fd, 256)
-        if chunk:
-            buf += chunk
-            if b">" in buf:
+
+def drain(seconds):
+    end, got = time.time() + seconds, b""
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(fd, 512)
+            except OSError:
                 break
+            if chunk:
+                got += chunk
+                if b">" in got:
+                    break
+    return got
+
+def ask(cmd, wait=4.0):
+    # A bare CR first: it terminates any partial line already sitting in the
+    # adapter's buffer, which otherwise prefixes our command and gets it
+    # answered with "?" (ELM327's unknown-command reply).
+    os.write(fd, b"\r")
+    drain(0.4)
+    os.write(fd, cmd)
+    return drain(wait)
+
+resp = ask(b"ATI\r")
+if not re.search(rb"ELM\s*327|v\d\.\d", resp, re.I):
+    resp = ask(b"ATZ\r", wait=6.0)      # full reset, slower but definitive
+
 os.close(fd)
-sys.stdout.write(buf.decode("ascii", "replace"))
+sys.stdout.write(resp.decode("ascii", "replace"))
 PY
 )
     CLEAN=$(echo "$RESP" | tr -d '\r' | tr '\n' ' ' | sed 's/  */ /g')
