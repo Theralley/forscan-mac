@@ -12,6 +12,7 @@ All credit for the original Docker/wine approach goes there.
 > | FORScan 2.3.71 installs, GUI renders | verified |
 > | Serial chain (container → TCP → serial) | verified |
 > | Real bbfly VINT-TT55502 adapter | verified, `ELM327 v1.5` over the full chain |
+> | Adapter survives changing USB port | verified on hardware, see below |
 > | Live vehicle: modules, DTCs, live data | **not yet tested** |
 >
 > The adapter talks to FORScan through the bridge. What remains untested is a real
@@ -277,6 +278,15 @@ number. So the same adapter is `/dev/cu.usbserial-1140` in one socket and
 putting a USB-C→USB-A adapter or a hub in front of it, renames it. An FTDI adapter
 does have a serial number and keeps its name; a CH340 does not and cannot.
 
+Measured on the bbfly here, one physical adapter across three sockets:
+
+```
+/dev/cu.usbserial-1140   →   /dev/cu.usbserial-1120   →   /dev/cu.usbserial-1130
+```
+
+Same unit every time, three names. Its USB id stayed `1a86:7523` throughout, which
+is the whole argument for matching on that instead.
+
 Matching on the name had a second failure that is easier to hit than it sounds. The
 old glob was `*usbserial*|*usbmodem*|*SLAB*|*OBDLink*`, and an ESP32 dev board
 enumerates as `/dev/cu.usbmodem20232401`. With one plugged in, auto-detection
@@ -319,10 +329,14 @@ The bridge supervises `socat` and reconnects by itself. Unplug the adapter, move
 to another USB port, plug it back in:
 
 ```
-adapter gone from /dev/cu.usbserial-1140 (unplugged, or moved to another USB port)
+adapter gone from /dev/cu.usbserial-1120 (unplugged, or moved to another USB port)
 waiting for it to come back...
-adapter back at /dev/cu.usbserial-202310 - reconnecting
+adapter back at /dev/cu.usbserial-1130 - reconnecting
 ```
+
+That transcript is a real one. `socat` is respawned against the new path, the bridge
+process itself never restarts, and `selftest` then still returns `ELM327 v1.5` over
+the full container → wine → `COM1` chain.
 
 The TCP port does not change, so a running FORScan keeps its `COM1`. `--no-reattach`
 restores the old behaviour of stopping instead, and `$OBD_REATTACH_TIMEOUT` (seconds,
