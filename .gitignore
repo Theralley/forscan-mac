@@ -7,6 +7,10 @@ cache/
 # Baud rate discovered by mac/obd-probe.py (machine-specific)
 .obd-baud
 
+# USB vendor/product id of the adapter, pinned by mac/obd-probe.py so it can be
+# found again after moving to another USB port (machine-specific)
+.obd-adapter
+
 # FORScan's own log + crash dump. The entrypoint redirects them out of the wine
 # volume into the bind mount so they are readable from the Mac ('fsmac fslog').
 shared/logs/

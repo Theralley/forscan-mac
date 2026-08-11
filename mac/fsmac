@@ -126,10 +126,17 @@ ensure_network() {
 # on 7000 by default, and an earlier version of this script happily bridged
 # FORScan's COM1 to AirPlay because "something answered". obd-bridge.sh now drops
 # a state file, and we cross-check the recorded pid and port against it.
+# BRIDGE_FAIL records WHY the last bridge_up() said no. bridge_up itself stays
+# silent - it is called from conditionals - but "down" with no explanation is
+# the least useful thing `doctor` can print, and the most common cause is now a
+# state file naming a device that moved to another USB port.
 BRIDGE_DEV=""
+BRIDGE_FAIL=""
 bridge_up() {
+  BRIDGE_FAIL="no-bridge"
   [ -f "$BRIDGE_STATE" ] || return 1
   BRIDGE_PID=""; BRIDGE_PORT=""; BRIDGE_DEV=""; BRIDGE_BAUD=""
+  BRIDGE_FAIL="bad-state"
 
   # PARSED, never sourced. `.` executes the file as bash, so the state file is
   # code, not data - and `.gitignore` does not protect against a file that is
@@ -156,10 +163,13 @@ bridge_up() {
   done < "$BRIDGE_STATE"
 
   [ -n "$BRIDGE_PID" ] && [ -n "$BRIDGE_PORT" ] || return 1
+  BRIDGE_FAIL="dead"
   kill -0 "$BRIDGE_PID" 2>/dev/null || return 1     # stale file, bridge died
   # socat with fork opens the serial device per CONNECTION, not at startup, so an
   # unplugged adapter leaves the listener happily accepting while every child dies.
+  BRIDGE_FAIL="device-gone"
   [ -n "$BRIDGE_DEV" ] && [ -e "$BRIDGE_DEV" ] || return 1
+  BRIDGE_FAIL="no-listener"
 
   # NON-CONNECTING liveness check. `nc -z` completes a real TCP connect, and the
   # bridge forks a child per connection onto a FILE: address - FILE: is not a
@@ -171,7 +181,39 @@ bridge_up() {
     >/dev/null 2>&1 || return 1
 
   OBD_PORT="$BRIDGE_PORT"
+  BRIDGE_FAIL=""
   return 0
+}
+
+# The adapter's CURRENT path, found by USB id rather than by name - see the
+# identity notes in mac/obd-probe.py. Empty when nothing plausible is plugged in.
+detect_adapter() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  [ -f "$REPO_DIR/mac/obd-probe.py" ] || return 1
+  FSMAC_STATE_DIR="$STATE_DIR" python3 "$REPO_DIR/mac/obd-probe.py" --detect 2>/dev/null
+}
+
+# One line of "why is the bridge down", printed by doctor and status. The
+# device-gone case is the interesting one: the adapter is still plugged in, it
+# just came back on a different USB port and the running bridge is pinned to the
+# old path, which is not a state anyone can diagnose from the word "down".
+bridge_hint() {
+  local now
+  case "$BRIDGE_FAIL" in
+    device-gone)
+      now=$(detect_adapter) || now=""
+      if [ -n "$now" ] && [ "$now" != "$BRIDGE_DEV" ]; then
+        echo "  the bridge is serving $BRIDGE_DEV, which is gone - the adapter is"
+        echo "  now at $now (it moved USB port). Restart ./mac/obd-bridge.sh."
+      else
+        echo "  the bridge is serving $BRIDGE_DEV, which is no longer present."
+        echo "  Plug the adapter back in - the bridge reconnects on its own."
+      fi ;;
+    dead|bad-state)
+      echo "  a stale $BRIDGE_STATE was left behind. Start ./mac/obd-bridge.sh again." ;;
+    no-listener)
+      echo "  the recorded process is not listening on port $BRIDGE_PORT." ;;
+  esac
 }
 
 cmd_build() {
@@ -361,6 +403,7 @@ cmd_run() {
   else
     info "no OBD bridge running - starting WITHOUT an adapter"
     info "  (run ./mac/obd-bridge.sh in another terminal first for a real connection)"
+    bridge_hint
   fi
 
   hostdir_args
@@ -494,20 +537,21 @@ cmd_doctor() {
   if command -v python3 >/dev/null 2>&1; then python3 -V 2>&1 | awk '{print $2}'
   else echo "missing"; fail=1; fi
 
-  printf "%-26s " "USB serial adapters"
-  local devs="" d
-  for d in /dev/cu.*; do
-    [ -e "$d" ] || continue
-    case "$d" in
-      *Bluetooth*|*debug*|*wlan*|*JBL*|*AirPods*) continue ;;
-      # NB: *usbserial* already covers wchusbserial (CH340)
-      *usbserial*|*usbmodem*|*SLAB*) devs="$devs $d" ;;
-    esac
-  done
-  if [ -n "$devs" ]; then echo "${devs# }"; else echo "none plugged in"; fi
+  # Matched on USB vendor/product id, not on the device name. The name changes
+  # every time the adapter moves USB port, and it cannot tell an OBD adapter
+  # apart from any other board that enumerates as a serial port.
+  printf "%-26s " "OBD adapter"
+  local adapter=""
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "cannot identify without python3"
+  elif adapter=$(detect_adapter) && [ -n "$adapter" ]; then
+    echo "$adapter"
+  else
+    echo "none detected (./mac/fsmac detect lists what was rejected)"
+  fi
 
   printf "%-26s " "OBD bridge"
-  if bridge_up; then echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?})"; else echo "down"; fi
+  if bridge_up; then echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?})"; else echo "down"; bridge_hint; fi
 
   printf "%-26s " "port $VNC_PORT (VNC)"
   if lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1; then echo "in use"
@@ -725,6 +769,7 @@ cmd_status() {
     echo "up ($BRIDGE_DEV @ ${BRIDGE_BAUD:-?} baud on 127.0.0.1:$OBD_PORT)"
   else
     echo "down"
+    bridge_hint
   fi
 }
 

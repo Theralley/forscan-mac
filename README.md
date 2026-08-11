@@ -106,6 +106,13 @@ Both ends are `socat`. The host side binds `127.0.0.1` only, so the car's bus is
 exposed to your network, and it runs `max-children=1`, because two clients sharing one
 tty would splice their command streams together on a live CAN bus.
 
+The adapter is found by USB vendor/product ID, not by its `/dev/cu.*` name. macOS
+derives that name from the USB *location* for any chip without a serial number — a
+CH340 has none — so moving the adapter to another port, or adding a USB-C→USB-A
+adapter, renames it. The bridge also watches for the device disappearing and
+reconnects when it comes back, wherever it comes back. See
+[README-mac.md](README-mac.md#the-device-path-is-not-the-adapter).
+
 Wine needs two things before it will offer `COM1`: a `dosdevices/com1` symlink so it can
 open the port, and an entry under `HKLM\Software\Wine\Ports` so the port enumerates in
 FORScan's dropdown. The entrypoint sets up both.

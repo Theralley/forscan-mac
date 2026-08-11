@@ -131,6 +131,213 @@ write_state "BRIDGE_PID=$LISTENER_PID" "BRIDGE_PORT=1" "BRIDGE_DEV=$DEVSTUB"
 bridge_up; check "wrong port rejected" "$?" "1"
 
 echo
+echo "adapter detection (mac/obd-probe.py)"
+# The bug this pins: detection matched on the DEVICE NAME. macOS names a CH340
+# port after the USB socket it is in, so moving the adapter to another port -
+# or putting a USB-C hub in front of it - renamed it and broke every recorded
+# path; and an ESP32 dev board, which enumerates as /dev/cu.usbmodem*, matched
+# the same glob and turned auto-detection into "Multiple candidates found".
+# Both are fixed by matching on USB vendor/product id, which is what these
+# fixtures exercise. The tree below is real `ioreg` output, trimmed.
+PROBE_OUT="$TMP/probe-tests.out"
+FSMAC_STATE_DIR="$TMP" python3 - "$REPO" > "$PROBE_OUT" 2>&1 <<'PY'
+import importlib.util, os, sys, types
+
+spec = importlib.util.spec_from_file_location(
+    "obdprobe", os.path.join(sys.argv[1], "mac", "obd-probe.py"))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+PASS = FAIL = 0
+def check(name, got, want):
+    global PASS, FAIL
+    if got == want:
+        PASS += 1; print("  ok   %s" % name)
+    else:
+        FAIL += 1; print("  FAIL %s (got %r, want %r)" % (name, got, want))
+
+# A CH340 adapter behind a hub, and an ESP32 debug port - the exact pair that
+# made auto-detection give up. Note the CH340 has NO "USB Serial Number": that
+# is why its path is derived from the USB location and moves with the port.
+TREE = r'''
++-o Root  <class IORegistryEntry, id 0x100000100>
+  +-o USB2.1 Hub@01100000  <class IOUSBHostDevice, id 0x1000228>
+  | {
+  |   "idProduct" = 1552
+  |   "idVendor" = 1507
+  |   "USB Product Name" = "USB2.1 Hub"
+  |   "USB Vendor Name" = "GenesysLogic"
+  |   "USB Serial Number" = "DOCKSERIAL123"
+  | }
+  |
+  | +-o USB Serial@01140000  <class IOUSBHostDevice, id 0x1000229>
+  | | {
+  | |   "idProduct" = 29987
+  | |   "idVendor" = 6790
+  | |   "locationID" = 18087936
+  | |   "USB Product Name" = "USB Serial"
+  | | }
+  | |
+  | | +-o AppleUSBCHCOM  <class IOUserSerial, id 0x100022a>
+  | |   {
+  | |     "IOMatchedPersonality" = {"idVendor"=9999,"idProduct"=8888}
+  | |     "IOTTYBaseName" = "usbserial-"
+  | |   }
+  | |
+  | |   +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100022b>
+  | |     {
+  | |       "IOTTYDevice" = "usbserial-1140"
+  | |       "IOCalloutDevice" = "/dev/cu.usbserial-1140"
+  | |     }
+  |
+  +-o USB JTAG_serial debug unit@01200000  <class IOUSBHostDevice, id 0x100022c>
+    {
+      "idProduct" = 4097
+      "idVendor" = 12346
+      "USB Product Name" = "USB JTAG/serial debug unit"
+      "USB Serial Number" = "E8:06:90:9B:69:BC"
+    }
+
+    +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100022d>
+      {
+        "IOCalloutDevice" = "/dev/cu.usbmodem20232401"
+      }
+'''
+
+ports = m.parse_ioreg(TREE)
+by_dev = {p["dev"]: p for p in ports}
+check("both serial ports found", sorted(by_dev),
+      ["/dev/cu.usbmodem20232401", "/dev/cu.usbserial-1140"])
+
+ch340 = by_dev.get("/dev/cu.usbserial-1140", {})
+check("CH340 vid read from its USB ancestor", ch340.get("vid"), 0x1A86)
+check("CH340 pid read from its USB ancestor", ch340.get("pid"), 0x7523)
+# The nested "IOMatchedPersonality" dict on the driver node carries its own
+# idVendor. Anchoring the property match at the start of the line is what stops
+# that inline value being mistaken for the device's.
+check("inline dict values are not read as properties", ch340.get("vid"), 0x1A86)
+
+# The hub above reports a vendor name and a SERIAL NUMBER; the CH340 reports
+# neither. Identity must come from the nearest enclosing USB device and stop
+# there. Inheriting down the whole tree gave the adapter the hub's serial, which
+# then got pinned - so moving the adapter to a different hub stopped matching
+# the pin, breaking the exact port-move this feature exists to survive.
+check("hub serial does not leak onto the adapter", ch340.get("serial"), "")
+check("hub vendor name does not leak either",      ch340.get("vendor"), "")
+check("adapter keeps its OWN product name",        ch340.get("product"), "USB Serial")
+
+esp = by_dev.get("/dev/cu.usbmodem20232401", {})
+check("ESP32 identified by vid", esp.get("vid"), 0x303A)
+# ...while a device that DOES publish its own serial must still keep it.
+check("a device's own serial is still read", esp.get("serial"), "E8:06:90:9B:69:BC")
+
+for p in ports:
+    p["score"], p["reason"] = m.classify(p)
+check("CH340 scores as a likely adapter", ch340["score"], m.SCORE_BRIDGE_CHIP)
+check("ESP32 scores negative",            esp["score"],   m.SCORE_DEV_BOARD)
+
+dev, why = m.resolve_device(sorted(ports, key=lambda p: -p["score"]))
+check("adapter resolves past the ESP32", dev["dev"], "/dev/cu.usbserial-1140")
+
+# Two adapters must NOT be guessed between - probing writes AT commands.
+two = []
+for path, vid, pid in (("/dev/cu.usbserial-1", 0x1A86, 0x7523),
+                       ("/dev/cu.usbserial-2", 0x0403, 0x6001)):
+    p = {"dev": path, "vid": vid, "pid": pid, "vendor": "", "product": "",
+         "serial": "", "location": ""}
+    p["score"], p["reason"] = m.classify(p)
+    two.append(p)
+try:
+    m.resolve_device(two)
+    check("two equal adapters are refused", "resolved", "refused")
+except m.NoAdapter:
+    check("two equal adapters are refused", "refused", "refused")
+
+# Nothing plausible plugged in must be an error, not a silent pick of the ESP32.
+try:
+    m.resolve_device([esp])
+    check("a lone dev board is not an adapter", "resolved", "refused")
+except m.NoAdapter:
+    check("a lone dev board is not an adapter", "refused", "refused")
+
+# The pin is what makes "same adapter, different USB port" work: it stores the
+# USB id, never the path, so the path is free to change.
+m.remember_adapter(ch340)
+moved = dict(ch340, dev="/dev/cu.usbserial-202310", location="99")
+moved["score"], moved["reason"] = m.classify(moved)
+dev, why = m.resolve_device([moved, esp])
+check("pinned adapter found at a NEW path", dev["dev"], "/dev/cu.usbserial-202310")
+
+# A pinned unit that is unplugged must fall back to scoring, not hard-fail.
+other = {"dev": "/dev/cu.usbserial-9", "vid": 0x0403, "pid": 0x6001, "vendor": "",
+         "product": "", "serial": "", "location": ""}
+other["score"], other["reason"] = m.classify(other)
+dev, why = m.resolve_device([other])
+check("absent pin falls back to scoring", dev["dev"], "/dev/cu.usbserial-9")
+
+# A CH340 reports no serial number. Requiring one to match would make every
+# remembered CH340 unfindable the moment it was pinned.
+check("empty remembered serial still matches",
+      m.matches_remembered(ch340, m.remembered_adapter()), True)
+
+m.forget_adapter()
+check("forget drops the pin", m.remembered_adapter(), {})
+
+# A pin must not promote something the scorer rejected. The bridge pins whatever
+# device it is handed, so an ESP32 named by mistake once would otherwise win
+# every later auto-detection - and probing writes AT commands to it.
+m.remember_adapter(esp)
+try:
+    dev, why = m.resolve_device([esp, ch340])
+    check("a pinned dev board never beats a real adapter", dev["dev"],
+          "/dev/cu.usbserial-1140")
+except m.NoAdapter:
+    check("a pinned dev board never beats a real adapter", "refused", "resolved")
+m.forget_adapter()
+
+# Reconnecting after a replug must find the SAME unit or refuse. Falling back to
+# "some other device that also scores" would resume writing AT commands to
+# hardware nobody selected, unattended, on a live vehicle bus.
+m.remember_adapter(ch340)
+ftdi = {"dev": "/dev/cu.usbserial-77", "vid": 0x0403, "pid": 0x6001, "vendor": "",
+        "product": "", "serial": "", "location": ""}
+ftdi["score"], ftdi["reason"] = m.classify(ftdi)
+dev, why = m.resolve_device([ftdi])
+check("normal detect accepts a different adapter", dev["dev"], "/dev/cu.usbserial-77")
+try:
+    m.resolve_device([ftdi], pinned_only=True)
+    check("reconnect refuses a DIFFERENT adapter", "resolved", "refused")
+except m.NoAdapter:
+    check("reconnect refuses a DIFFERENT adapter", "refused", "refused")
+dev, why = m.resolve_device([moved, ftdi], pinned_only=True)
+check("reconnect accepts the same unit at a new path", dev["dev"],
+      "/dev/cu.usbserial-202310")
+m.forget_adapter()
+try:
+    m.resolve_device([ftdi], pinned_only=True)
+    check("reconnect refuses when nothing was pinned", "resolved", "refused")
+except m.NoAdapter:
+    check("reconnect refuses when nothing was pinned", "refused", "refused")
+
+# An unknown key must reject the whole file, exactly like .obd-bridge.state.
+with open(os.path.join(os.environ["FSMAC_STATE_DIR"], m.ADAPTER_STATE), "w") as fh:
+    fh.write("ADAPTER_VID=1\nADAPTER_PID=2\nEVIL=$(touch /tmp/pwned)\n")
+check("unknown key rejects the pin file", m.remembered_adapter(), {})
+os.remove(os.path.join(os.environ["FSMAC_STATE_DIR"], m.ADAPTER_STATE))
+
+print("__RESULT__ %d %d" % (PASS, FAIL))
+PY
+# Fold the python sub-suite into this script's tally, so a failure in there
+# cannot pass unnoticed just because it counted itself.
+grep -v '^__RESULT__' "$PROBE_OUT"
+if grep -q '^__RESULT__' "$PROBE_OUT"; then
+  PASS=$((PASS + $(awk '/^__RESULT__/{print $2}' "$PROBE_OUT")))
+  FAIL=$((FAIL + $(awk '/^__RESULT__/{print $3}' "$PROBE_OUT")))
+else
+  bad "obd-probe.py test block did not run to completion"
+fi
+
+echo
 echo "fslog"
 # FSLOG is a plain global, so point it at a fixture. cmd_fslog is run in a
 # subshell throughout because its failure path calls die(), which exits.

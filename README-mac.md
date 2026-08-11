@@ -37,7 +37,9 @@ activation key survive without the commit dance.
 
 - **Docker Desktop**, running, with amd64 emulation available
 - socat, via `brew install socat` (only needed to reach a real adapter)
-- python3, which ships with the Xcode command line tools; `obd-probe.py` needs it
+- python3, which ships with the Xcode command line tools. `obd-probe.py` needs it,
+  and so does `obd-bridge.sh` — it identifies the adapter by USB ID rather than
+  guessing from the device name, and there is deliberately no guessing fallback
 - **~2 GB disk** for the image, plus ~50 MB per downloaded FORScan installer
 - **A FORScan licence** for anything beyond the free tier. The trial covers basic
   diagnostics; module configuration needs a paid Extended Licence from forscan.org.
@@ -136,7 +138,7 @@ position.
 | `stop` | graceful shutdown, 30s for FORScan to save settings |
 | `vnc` | open macOS Screen Sharing at the session |
 | `resize WxH` / `resolutions` | change desktop resolution live |
-| `detect` / `probe` | identify adapters / find the working baud rate (**stop the bridge first**, `probe` claims the device exclusively) |
+| `detect` / `probe` | identify adapters by USB id / find the working baud rate (**stop the bridge first**, `probe` claims the device exclusively) |
 | `selftest` | talk ELM327 over COM1 from inside the container |
 | `test [--unit]` | run the test suite against a simulated adapter, no hardware needed |
 | `logs` / `status` | follow the container log / show current state |
@@ -262,6 +264,88 @@ this setup. Three things make it viable:
 automatically, so you only discover the baud once. Override any time with
 `--baud`, or `$OBD_BAUD`. Precedence is `--baud` > `$OBD_BAUD` > `.obd-baud` >
 **38400**.
+
+### The device path is not the adapter
+
+Nothing here matches on `/dev/cu.*` names, and that is deliberate.
+
+macOS names a USB serial port after the chip's **serial number** when it has one,
+and after the port's **USB location** when it does not. A CH340 — the chip in most
+cheap ELM327 clones, including one of the two bbfly variants — reports no serial
+number. So the same adapter is `/dev/cu.usbserial-1140` in one socket and
+`/dev/cu.usbserial-202310` in the next. Plugging it into a different port, or
+putting a USB-C→USB-A adapter or a hub in front of it, renames it. An FTDI adapter
+does have a serial number and keeps its name; a CH340 does not and cannot.
+
+Matching on the name had a second failure that is easier to hit than it sounds. The
+old glob was `*usbserial*|*usbmodem*|*SLAB*|*OBDLink*`, and an ESP32 dev board
+enumerates as `/dev/cu.usbmodem20232401`. With one plugged in, auto-detection
+stopped with *"Multiple candidates found — pass one explicitly"*, because a name
+cannot tell a car adapter from a JTAG debug port.
+
+Detection therefore reads USB **vendor and product IDs** out of `ioreg` and ranks
+what it finds:
+
+```
+$ ./mac/fsmac detect
++ /dev/cu.usbserial-1140       1a86:7523   WCH CH340
+- /dev/cu.usbmodem20232401     303a:1001   Espressif dev board, not a car adapter
+
+* pinned   + likely adapter   ? possible   - ignored
+```
+
+Known USB-serial bridge chips (FTDI, CH340/CH341/CH9102, CP210x, PL2303) rank as
+adapters; a device whose name says `OBD`/`ELM327`/`OBDLink` outranks them; known
+dev-board and debugger vendors are ruled out. **Ties are refused, never guessed** —
+probing writes `AT` commands, so two equally plausible devices is a question for
+you, not something to pick at random.
+
+A successful `probe` pins that unit's USB ID to `.obd-adapter`. After that the
+adapter is found on any port, and `--forget` unpins it:
+
+```bash
+./mac/obd-probe.py --detect            # just the current path, for scripts
+./mac/obd-probe.py --remember /dev/cu.usbserial-1140
+./mac/obd-probe.py --forget
+```
+
+The pin stores the vendor/product ID and serial number — never a path. A CH340 has
+no serial number, so two identical CH340 adapters on one Mac still have to be named
+by hand; anything else is a guess.
+
+### Moving the adapter while the bridge is running
+
+The bridge supervises `socat` and reconnects by itself. Unplug the adapter, move it
+to another USB port, plug it back in:
+
+```
+adapter gone from /dev/cu.usbserial-1140 (unplugged, or moved to another USB port)
+waiting for it to come back...
+adapter back at /dev/cu.usbserial-202310 - reconnecting
+```
+
+The TCP port does not change, so a running FORScan keeps its `COM1`. `--no-reattach`
+restores the old behaviour of stopping instead, and `$OBD_REATTACH_TIMEOUT` (seconds,
+`0` = wait forever) bounds the wait.
+
+**It reconnects to that adapter, or to nothing.** Reattaching happens unattended, so
+"the unit I was serving is gone, but here is a different one that also looks like an
+adapter" is not an acceptable answer — it would resume writing `AT` commands to
+hardware you never selected, on a live vehicle bus. The bridge pins the adapter's USB
+ID at startup and requires it to match on the way back; if it cannot pin one (a
+Bluetooth or virtual port has no USB ID), it says so and disables reconnecting rather
+than guessing.
+
+This matters because `socat` with `fork` opens the tty **per connection**, not at
+startup. An unplugged adapter left the listener happily accepting while every child
+died — a bridge that reported "up" and was completely dead. If a bridge is somehow
+left in that state, `doctor` and `status` now say so instead of just "down":
+
+```
+OBD bridge                 down
+  the bridge is serving /dev/cu.usbserial-202310, which is gone - the adapter is
+  now at /dev/cu.usbserial-1140 (it moved USB port). Restart ./mac/obd-bridge.sh.
+```
 
 **One client at a time, by design.** The bridge runs `max-children=1`: a second
 connection waits in the listen backlog instead of opening the same tty. Two clients
@@ -580,7 +664,7 @@ up to and including the adapter is proven.
 | `mac/fsmac` | driver (replaces the Linux `Makefile`) |
 | `mac/entrypoint.sh` | starts X/VNC, wires the serial bridge, runs FORScan |
 | `mac/obd-bridge.sh` | host-side serial ↔ TCP bridge |
-| `mac/obd-probe.py` | chipset identification + baud-rate finder (stdlib only) |
+| `mac/obd-probe.py` | adapter identification by USB id + baud-rate finder (stdlib only) |
 | `mac/url-handler.sh` | installed as `xdg-open`; records the URLs FORScan clicks |
 | `mac/index.html` | the helper page served at `:6081/` (Hardware ID, status, links) |
 | `shared/logs/FORScan.log` | FORScan's own log, redirected here out of the wine volume |
