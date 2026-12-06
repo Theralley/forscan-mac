@@ -46,7 +46,7 @@ if ! docker run --rm --platform linux/amd64 --entrypoint sh -v "$SRC_VOLUME:/w:r
        -c 'test -f "/w/drive_c/Program Files/FORScan/FORScan.exe"' >/dev/null 2>&1; then
   echo "SKIP: FORScan is not installed in volume $SRC_VOLUME (./mac/fsmac install)"; exit 0
 fi
-if docker ps -q --filter "name=^forscan-mac$" | grep -q .; then
+if docker ps -q --filter "name=^forscan-mac$" | grep . >/dev/null; then
   # Not a correctness problem - the copy is independent - but two FORScans under
   # emulation at once is slow enough to blow the timeout.
   echo "note: forscan-mac is running; this will be slower than usual"
@@ -128,9 +128,9 @@ docker run -d --name "$CONTAINER" --platform linux/amd64 \
 # raises on the way ("not enough performance", "unable to identify the vehicle")
 # has OK as its default button and blocks the connect sequence until pressed.
 start=$(date +%s)
-outcome=timeout
+outcome="timeout"
 while [ $(( $(date +%s) - start )) -lt "$TIMEOUT" ]; do
-  if ! docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+  if ! docker ps -q --filter "name=^${CONTAINER}$" | grep . >/dev/null; then
     outcome=exited; break
   fi
   if grep -q 'Found PCM type' "$FSLOG" 2>/dev/null; then outcome=pcm; break; fi

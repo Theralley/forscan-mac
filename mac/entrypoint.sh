@@ -378,7 +378,7 @@ sys.stdout.write(resp.decode("ascii", "replace"))
 PY
 )
     CLEAN=$(echo "$RESP" | tr -d '\r' | tr '\n' ' ' | sed 's/  */ /g')
-    if echo "$RESP" | grep -qiE 'ELM ?327|OBD|v[0-9]\.[0-9]'; then
+    if echo "$RESP" | grep -iE 'ELM ?327|OBD|v[0-9]\.[0-9]' >/dev/null; then
       log "PASS: adapter replied -> '$CLEAN'"
       log "The full macOS -> Docker -> wine -> COM1 chain is working."
       exit 0

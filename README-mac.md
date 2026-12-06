@@ -13,10 +13,13 @@ All credit for the original Docker/wine approach goes there.
 > | Serial chain (container → TCP → serial) | verified |
 > | Real bbfly VINT-TT55502 adapter | verified, `ELM327 v1.5` over the full chain |
 > | Adapter survives changing USB port | verified on hardware, see below |
-> | Live vehicle: modules, DTCs, live data | **not yet tested** |
+> | Live vehicle: modules, DTCs, live data | verified, Mondeo 2016 2.0 TDCi, 27 modules |
+> | As-Built write + service procedure | done once (BCM), see [Honest limitations](#honest-limitations) |
+> | FORScan 2.3.72 | **broken** under wine32/qemu, pinned to 2.3.71 |
+> | End-to-end test (FORScan vs simulated PCM) | green, `./mac/fsmac test --e2e` |
 >
-> The adapter talks to FORScan through the bridge. What remains untested is a real
-> car on the other end of it.
+> First real car session: 2026-12-06. Notes are in
+> [`docs/car-sessions/`](docs/car-sessions/).
 
 Adaptation of [shiocd/forscan-linux](https://github.com/shiocd/forscan-linux) for
 Apple Silicon Macs. Upstream targets x86-64 Linux and makes three assumptions that
@@ -90,7 +93,12 @@ Mac's Downloads folder (drive `D:`).
 > **`run`, `install` and `winecfg` each kill any running container first.**
 > Do not run `./mac/fsmac run` while FORScan is already up, because you will lose
 > anything it has not yet saved. To shut down, either close FORScan's own window
-> or use `./mac/fsmac stop`, which gives it 30 seconds to flush settings to disk.
+> or use `./mac/fsmac stop`.
+>
+> **Only closing FORScan's own window (its X) saves its settings.** `stop` ends the
+> container cleanly, but FORScan writes `settings.ini` only on its own exit path, and
+> a signal does not take that path. If you `stop` instead, you lose the connection
+> type, the COM port and any "don't show again" choices made in that session.
 
 ### What happens when you press Connect
 
@@ -141,10 +149,11 @@ position.
 | `resize WxH` / `resolutions` | change desktop resolution live |
 | `detect` / `probe` | identify adapters by USB id / find the working baud rate (**stop the bridge first**, `probe` claims the device exclusively) |
 | `selftest` | talk ELM327 over COM1 from inside the container |
-| `test [--unit]` | run the test suite against a simulated adapter, no hardware needed |
+| `test [--unit\|--e2e]` | run the test suite against a simulated adapter, no hardware needed |
 | `logs` / `status` | follow the container log / show current state |
 | `fslog [-f] [-a] [N]` | FORScan's **own** log: why it did or did not connect |
 | `license [file]` | show the Hardware ID / stage a licence key for `Load license key` |
+| `license install <file> [--force]` | import a forscan.org key straight into the wine registry (container must be stopped) |
 | `hwid` | Hardware ID → the macOS clipboard (FORScan's own copy button cannot) |
 | `open` | open the link FORScan last tried to open, in the Mac's browser |
 | `shell` | bash inside the container, for debugging |
@@ -193,6 +202,19 @@ URL (upstream pins 2.3.65, which is long stale).
 ./mac/fsmac update           # fetch latest + reinstall (keeps settings/licence)
 ./mac/fsmac versions         # latest available vs downloaded vs installed
 ```
+
+### Known-bad versions
+
+**FORScan 2.3.72 does not work here.** Under wine32 on qemu it shows
+"Initialization error 2" and never writes its log. The manifest marks it:
+
+```
+bad  2.3.72  shows "Initialization error 2" under wine32/qemu and never writes its log
+```
+
+`fetch` (latest) then warns and takes the newest version not marked bad, which is
+2.3.71. Asking for a bad version explicitly fails unless `FSMAC_ALLOW_BAD=1` is set.
+`versions` warns when the latest release is a bad one.
 
 Downloads go to a per-version `.part` file and are promoted only after the size
 matches `Content-Length`. forscan.org throttles repeat downloads hard, so transfers
@@ -430,6 +452,7 @@ Work down this list. The bridge is rarely the problem once `selftest` passes:
 | Symptom | Likely cause |
 |---|---|
 | `Checking WiFi... No adapter found` | it falls back to COM1 by itself after ~5s; check `fslog` for what happened next |
+| "Adapter performance is not enough" | expected on this chain (emulation + bridge). Press OK: scans, DTCs and live data still worked on a real car |
 | `Unable to find PCM` in `fslog` | adapter is fine, the car is not answering: ignition, OBD seating, HS/MS-CAN switch |
 | COM1 missing from the dropdown | the bridge was not running when the container started; `stop`, start the bridge, `run` again |
 | `selftest` passes, FORScan cannot see the vehicle | ignition not on, or adapter not seated in the OBD port |
@@ -529,6 +552,27 @@ FORSCAN_HOST_DIR=none ./mac/fsmac run        # mount nothing; use L: below
 FORSCAN_HOST_DIR=~/keys ./mac/fsmac run      # or expose a narrower folder
 ```
 
+### Importing the key without the GUI
+
+```bash
+./mac/fsmac license install ~/Downloads/<key-file>
+```
+
+Stop the container first. The command checks the file before importing it:
+
+- It must be a `.reg` file with exactly one
+  `[HKEY_CURRENT_USER\Software\Astech\FORScan]` section.
+- It may contain only the known licence values: `Key`, `Id`, `KeyV2`, `KeyV2src`,
+  `ExpirationDate` and `EAC`.
+- The key's `Id` must match your current Hardware ID. `--force` skips this check.
+
+The import runs in a throwaway container with no network.
+
+**Why not `regedit /S`:** the key files forscan.org sends start with a blank line, and
+when wine's `regedit /S` gets such a file it imports nothing and still exits 0.
+`license install` strips blank lines and CRs, imports with `wine reg import`, and then
+reads the value back to check it landed.
+
 ### The staging alternative
 
 `shared/license/` is mapped to **drive `L:`** and holds exactly the key: one
@@ -618,7 +662,37 @@ treat it as a real exposure and do not leave a session up unattended.
 ./mac/fsmac test --unit     # no Docker, runs in seconds
 ```
 
-No adapter and no car required. `tests/elm327_sim.py` stands in for the hardware,
+No adapter and no car required.
+
+```bash
+./mac/fsmac test --e2e      # all of the above + real FORScan vs a simulated Ford PCM
+```
+
+`tests/test_e2e.sh` goes one step further than the container test. Real FORScan
+connects on its own through the real `socat → PTY → wine COM1` chain to
+`elm327_sim.py --vehicle`, which answers like a Ford PCM: header `7E0`, a fake VIN,
+UDS `22 F190`.
+
+- **Pass:** FORScan logs `Found PCM type`, and the simulator received `ATSH0007E0`
+  and `22F190`.
+- **Isolation:** it runs in a **copy** of the `forscan-wine` volume, without the
+  pinned MAC and hostname, on its own network and ports. Your licence and settings
+  are never touched.
+- **Dialogs:** it presses Return over VNC (`tests/rfb_key.py`) to dismiss FORScan's
+  "adapter performance" and "unable to identify the vehicle" dialogs.
+- **Logs:** `KEEP_E2E_LOGS=1` keeps them. FORScan's log there contains your licence
+  key, so delete the directory when you are done with it.
+
+Allow a few minutes under emulation. With the image cached, a run here took about
+12 seconds from container start to `Found PCM type`.
+
+To point a normal `run` at the simulator, or at any other local TCP port, instead of
+the bridge:
+
+```bash
+./tests/elm327_sim.py --tcp 7896 --vehicle &
+FSMAC_OBD_PORT=7896 ./mac/fsmac run
+``` `tests/elm327_sim.py` stands in for the hardware,
 on a TCP port it replaces `obd-bridge.sh`, so the container's
 `socat → PTY → wine COM1` path runs for real against something that answers like an
 ELM327; on a PTY it replaces the adapter, so the bridge itself can be exercised.
@@ -667,8 +741,13 @@ The container tests also assert the noVNC origin lock in both directions: a fore
 - FORScan's links are captured: `wine start <url>` reaches the `xdg-open` shim and
   the URL lands in `shared/logs/urls.log` on the Mac
 
-Not yet verified: **a live vehicle**, meaning module scan, DTC read and live data. Everything
-up to and including the adapter is proven.
+- A live vehicle (Mondeo 2016 2.0 TDCi, 2026-12-06): FORScan found the PCM and
+  27 modules. DTC read, live data (BCM battery PIDs), an As-Built read and write on
+  the BCM, and a service procedure (BMS reset) all completed
+- A forscan.org Trial Extended key, imported with `license install`, shows as active
+  in FORScan
+- `test --e2e`: FORScan 2.3.71 finds the simulated PCM over the full chain (7/7)
+- FORScan 2.3.72 fails with "Initialization error 2"; 2.3.71 is pinned
 
 ## Files
 
@@ -686,7 +765,10 @@ up to and including the adapter is proven.
 | `~/Downloads` | mounted read-only as drive `D:` (`FORSCAN_HOST_DIR` to change) |
 | `mac/forscan-installers.manifest` | known-good installer checksums |
 | `tests/elm327_sim.py` | ELM327 stand-in (TCP or PTY) so tests need no hardware |
-| `tests/run.sh` | syntax + shellcheck + unit + container tests |
+| `tests/run.sh` | syntax + shellcheck + unit + container tests (`--e2e` adds the FORScan test) |
+| `tests/test_e2e.sh` | real FORScan against the simulated Ford PCM, in a copy of the wine volume |
+| `tests/rfb_key.py` | presses a key over VNC (stdlib RFB client) to dismiss dialogs in tests |
+| `docs/car-sessions/` | notes from real car sessions: what was read, what was written |
 
 The Linux path (`Makefile`, `Dockerfile`, `*.sh`) still works and is left alone, with
 one exception: `fetch.sh` no longer passes `wget --no-check-certificate`, which
@@ -700,10 +782,12 @@ disabled TLS verification on a download whose entire purpose is to be executed.
 good for.** The chain is long: QEMU/Rosetta x86 emulation → wine 6.0.3 → socat → TCP
 → USB serial. Every hop adds latency and a failure mode.
 
-**Do not use this for module programming / As-Built writes.** A stall or dropped byte
+**Be careful with module programming and As-Built writes.** A stall or dropped byte
 mid-write can leave an ECU in a bad state, and this path has far more places to stall
-than a native Windows setup. For configuration changes use a real Windows
-environment.
+than a native Windows setup. On a real car, small As-Built changes to the BCM and a
+BMS reset did complete without errors, but that was one session, not a guarantee.
+Back up the module's configuration first, and never write while the battery is weak.
+For anything bigger, such as flashing a module, use a real Windows environment.
 
 If you need to write to a module, use a VM instead. **Parallels Desktop** running
 Windows 11 ARM executes FORScan under Windows' own x86 emulation and, critically,

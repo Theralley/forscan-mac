@@ -3,6 +3,8 @@
 #
 #   ./tests/run.sh            # unit + container (container skips if no Docker)
 #   ./tests/run.sh --unit     # unit only - no Docker, seconds
+#   ./tests/run.sh --e2e      # everything above + real FORScan vs a simulated
+#                             # Ford PCM (several minutes under emulation)
 set -uo pipefail
 
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +43,10 @@ run "unit" "$TESTS_DIR/test_fsmac_unit.sh"
 
 if [ "${1:-}" != "--unit" ]; then
   run "container" "$TESTS_DIR/test_container.sh"
+fi
+
+if [ "${1:-}" = "--e2e" ]; then
+  run "e2e (FORScan vs simulated PCM)" "$TESTS_DIR/test_e2e.sh"
 fi
 
 printf '\n========================================\n'

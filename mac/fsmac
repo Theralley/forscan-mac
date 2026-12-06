@@ -244,7 +244,7 @@ latest_version() {
 verify_installer() {
   local f="$1" expected="${2:-}" size
   [ -f "$f" ] || return 1
-  file "$f" | grep -q 'PE32 executable' || return 1
+  file "$f" | grep 'PE32 executable' >/dev/null || return 1
   size=$(stat -f%z "$f" 2>/dev/null || echo 0)
   [ "$size" -ge 10000000 ] || return 1        # every FORScan release is tens of MB
   case "$expected" in
@@ -478,12 +478,12 @@ cmd_run() {
   # emulation the first paint can take a while and a blank screen looks broken.
   local i=0
   while [ "$i" -lt 150 ]; do
-    if ! docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+    if ! docker ps -q --filter "name=^${CONTAINER}$" | grep . >/dev/null; then
       echo; docker logs "$CONTAINER" 2>&1 | tail -15
       die "container exited - see the log above"
     fi
     if docker exec "$CONTAINER" xwininfo -root -tree -display :0 2>/dev/null \
-         | grep -qi 'FORScan v'; then
+         | grep -i 'FORScan v' >/dev/null; then
       info "FORScan is up"
       break
     fi
@@ -504,7 +504,7 @@ cmd_run() {
 cmd_logs() { need_docker; docker logs -f "$CONTAINER"; }
 
 running_or_die() {
-  docker ps -q --filter "name=^${CONTAINER}$" | grep -q . \
+  docker ps -q --filter "name=^${CONTAINER}$" | grep . >/dev/null \
     || die "container is not running (./mac/fsmac run)"
 }
 
@@ -557,15 +557,15 @@ cmd_doctor() {
   if docker info >/dev/null 2>&1; then echo "running"; else echo "NOT RUNNING"; fail=1; fi
 
   printf "%-26s " "amd64 emulation"
-  if docker run --rm --platform linux/amd64 alpine:latest uname -m 2>/dev/null | grep -q x86_64
+  if docker run --rm --platform linux/amd64 alpine:latest uname -m 2>/dev/null | grep x86_64 >/dev/null
   then echo "working"; else echo "FAILED"; fail=1; fi
 
   printf "%-26s " "image $IMAGE"
-  if docker images -q "$IMAGE" | grep -q .; then echo "built"
+  if docker images -q "$IMAGE" | grep . >/dev/null; then echo "built"
   else echo "missing (./mac/fsmac build)"; fail=1; fi
 
   printf "%-26s " "wine prefix volume"
-  if docker volume ls -q -f name="^${VOLUME}$" | grep -q .; then echo "present"
+  if docker volume ls -q -f name="^${VOLUME}$" | grep . >/dev/null; then echo "present"
   else echo "missing (./mac/fsmac install)"; fi
 
   printf "%-26s " "FORScan installed"
@@ -732,7 +732,7 @@ cmd_license() {
   chmod 600 "$dest"          # it is a paid licence, not world-readable material
   info "staged $(basename "$src") ($(du -h "$dest" | cut -f1)) in ./shared/license"
 
-  if docker ps --filter "name=^${CONTAINER}$" --filter status=running -q 2>/dev/null | grep -q .; then
+  if docker ps --filter "name=^${CONTAINER}$" --filter status=running -q 2>/dev/null | grep . >/dev/null; then
     info "visible now in FORScan: Load license key -> drive L: -> $(basename "$src")"
   else
     info "start FORScan ('./mac/fsmac run'), then: Load license key -> drive L:"
@@ -764,7 +764,7 @@ cmd_license_install() {
   [ -n "$src" ] || die "usage: ./mac/fsmac license install <key-file> [--force]"
   [ -f "$src" ] || die "no such file: $src"
   need_docker
-  if docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+  if docker ps -q --filter "name=^${CONTAINER}$" | grep . >/dev/null; then
     die "FORScan is running - close it from its own window first (settings save on a clean exit)"
   fi
 
@@ -877,8 +877,8 @@ cmd_vnc() {
 
 cmd_status() {
   need_docker
-  echo "image:     $(docker images -q "$IMAGE" | head -1 | grep -q . && echo "$IMAGE present" || echo 'not built')"
-  echo "volume:    $(docker volume ls -q -f name="^${VOLUME}$" | grep -q . && echo "$VOLUME present" || echo 'not created')"
+  echo "image:     $(docker images -q "$IMAGE" | head -1 | grep . >/dev/null && echo "$IMAGE present" || echo 'not built')"
+  echo "volume:    $(docker volume ls -q -f name="^${VOLUME}$" | grep . >/dev/null && echo "$VOLUME present" || echo 'not created')"
   echo "container: $(docker ps -a --filter "name=^${CONTAINER}$" --format '{{.Status}}' | head -1 || echo none)"
   echo "installer: $([ -f cache/forscan_setup.exe ] && du -h cache/forscan_setup.exe | cut -f1 || echo 'not downloaded')"
   echo "installed: v$([ -f cache/.installed-version ] && cat cache/.installed-version || echo '-')"
@@ -895,7 +895,7 @@ cmd_status() {
 # licence key, profiles). Give it 30s to shut down and flush to the volume.
 cmd_stop() {
   need_docker
-  if docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+  if docker ps -q --filter "name=^${CONTAINER}$" | grep . >/dev/null; then
     info "stopping FORScan cleanly (up to 30s so it can save settings)..."
     docker stop -t 30 "$CONTAINER" >/dev/null 2>&1
   fi

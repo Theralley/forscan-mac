@@ -60,7 +60,7 @@ out=$(docker run --rm --platform linux/amd64 \
         -e MODE=selftest -e OBD_HOST=host.docker.internal -e OBD_PORT="$SIM_PORT" \
         -v "$REPO/mac/entrypoint.sh:/home/forscan/entrypoint.sh:ro" \
         "$IMAGE" 2>&1)
-if printf '%s' "$out" | grep -q 'ELM327'; then
+if printf '%s' "$out" | grep 'ELM327' >/dev/null; then
   ok "adapter banner reached the container"
 else
   bad "no ELM327 banner - output was:"
