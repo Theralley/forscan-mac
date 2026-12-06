@@ -11,7 +11,12 @@
 # past a mismatch without working out which.
 #
 # Format:  <version>  <sha256>  <size-in-bytes>
+#          bad  <version>  <reason>     (installs, but does not run here)
 # Add a line with:  ./mac/fsmac fetch <ver> && shasum -a 256 cache/forscan_setup.exe
 
 # Verified 2026-08-06 - installed and run under wine32 on macOS 15 (Apple Silicon).
 2.3.71  f5046e612851369979f60d74101762aead7afa8cf62e37e3e82d3b581458e4d6  48178528
+
+# Known-bad: fetch/update skip these and fall back to the newest version above.
+# Verified 2026-11-29 and 2026-12-06 - "Initialization error 2" dialog, no log written.
+bad  2.3.72  shows "Initialization error 2" under wine32/qemu and never writes its log

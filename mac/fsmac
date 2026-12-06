@@ -22,6 +22,7 @@
 #   ./mac/fsmac logs             follow the container log
 #   ./mac/fsmac fslog [-f] [-a]  FORScan's own log - why it did or did not connect
 #   ./mac/fsmac license [file]   show the Hardware ID / stage a licence key file
+#   ./mac/fsmac license install <file>  write a key into the registry (checks the ID)
 #   ./mac/fsmac hwid             Hardware ID -> the macOS clipboard (pbcopy)
 #   ./mac/fsmac open             open the link FORScan last tried to open
 #   ./mac/fsmac stop             stop a running FORScan container
@@ -262,6 +263,24 @@ manifest_entry() {
   awk -v v="$1" '$1==v && $1 !~ /^#/ {print $2, $3; exit}' "$MANIFEST"
 }
 
+# Releases that install but do not run in this container. Listed in the ledger
+# as `bad <version> <reason>`, so `fetch`/`update` never pick one by accident.
+# 2.3.72 shows "Initialization error 2" under wine32/qemu and writes no log -
+# reproduced on 2026-11-29 and again on 2026-12-06.
+known_bad() {
+  [ -f "$MANIFEST" ] || return 1
+  awk -v v="$1" '$1=="bad" && $2==v {found=1} END {exit !found}' "$MANIFEST"
+}
+known_bad_reason() {
+  awk -v v="$1" '$1=="bad" && $2==v {$1=""; $2=""; sub(/^ +/, ""); print; exit}' "$MANIFEST"
+}
+# Newest version in the ledger with a checksum (i.e. verified working).
+newest_good() {
+  [ -f "$MANIFEST" ] || return 0
+  awk '$1 ~ /^[0-9]+(\.[0-9]+)+$/ && NF>=3 {print $1}' "$MANIFEST" \
+    | sort -t. -k1,1n -k2,2n -k3,3n -k4,4n | tail -1
+}
+
 # Returns 0 when the file matches the ledger OR the version is not in it (with a
 # note), 1 only on a real mismatch.
 check_manifest() {
@@ -296,9 +315,20 @@ cmd_fetch() {
     ver=$(latest_version)
     [ -n "$ver" ] || die "could not determine the latest version from the download page"
     info "latest release is $ver"
+    if known_bad "$ver"; then
+      local good
+      good=$(newest_good)
+      [ -n "$good" ] || die "v$ver is known-bad ($(known_bad_reason "$ver")) and the ledger has no good version"
+      warn "v$ver is known not to run here: $(known_bad_reason "$ver")"
+      warn "using v$good, the newest verified release, instead"
+      ver="$good"
+    fi
   else
     ver="$want"
     info "using pinned version $ver"
+    if known_bad "$ver" && [ "${FSMAC_ALLOW_BAD:-}" != 1 ]; then
+      die "v$ver is known not to run here: $(known_bad_reason "$ver") - set FSMAC_ALLOW_BAD=1 to try it anyway"
+    fi
   fi
 
   url="$FORSCAN_URL_BASE/download/FORScanSetup${ver}.release.exe"
@@ -346,7 +376,11 @@ cmd_versions() {
   echo "latest available : ${latest:-unknown (could not reach forscan.org)}"
   echo "downloaded       : $fetched"
   echo "installed        : $installed"
-  if [ -n "$latest" ] && [ "$installed" != "-" ] && [ "$installed" != "$latest" ]; then
+  if [ -n "$latest" ] && known_bad "$latest"; then
+    echo
+    warn "v$latest is known not to run here: $(known_bad_reason "$latest")"
+    info "fetch/update will stay on v$(newest_good) until a newer release is verified"
+  elif [ -n "$latest" ] && [ "$installed" != "-" ] && [ "$installed" != "$latest" ]; then
     echo
     info "update available: $installed -> $latest   (./mac/fsmac update)"
   fi
@@ -397,7 +431,16 @@ cmd_run() {
   # inject extra `docker run` flags, and it sits in the option position before the
   # image name. `-v /:/hostfs` there is a full host filesystem mount.
   local obd_args=()
-  if bridge_up; then
+  if [ -n "${FSMAC_OBD_PORT:-}" ]; then
+    # Test hook: wire COM1 to any ELM327 on a host TCP port (tests/elm327_sim.py)
+    # without a USB bridge. Validated here for the same reason the bridge state
+    # file is: the value becomes a `docker run -e` argument.
+    case "$FSMAC_OBD_PORT" in ''|*[!0-9]*) die "FSMAC_OBD_PORT must be a number" ;; esac
+    [ "$FSMAC_OBD_PORT" -ge 1024 ] && [ "$FSMAC_OBD_PORT" -le 65535 ] \
+      || die "FSMAC_OBD_PORT must be 1024-65535"
+    obd_args=(-e OBD_HOST=host.docker.internal -e "OBD_PORT=$FSMAC_OBD_PORT")
+    info "FSMAC_OBD_PORT set - wiring COM1 to 127.0.0.1:$FSMAC_OBD_PORT (no bridge)"
+  elif bridge_up; then
     obd_args=(-e OBD_HOST=host.docker.internal -e "OBD_PORT=$OBD_PORT")
     info "OBD bridge up ($BRIDGE_DEV on 127.0.0.1:$OBD_PORT) - wiring it to COM1"
   else
@@ -696,6 +739,81 @@ cmd_license() {
   fi
 }
 
+# Install a licence key straight into the wine registry, no GUI involved.
+#
+# A FORScan key file is a REGEDIT4 export of HKCU\Software\Astech\FORScan. Two
+# things make "just let FORScan load it" less reliable than it looks:
+#   * the files forscan.org serves start with a blank line, and wine's `regedit /S`
+#     silently ignores such a file (exit 0, nothing written) - verified 2026-12-06;
+#   * a key bound to ANOTHER Hardware ID loads without complaint and simply leaves
+#     FORScan on the Standard licence, with nothing on screen saying why.
+# So: refuse anything but that one key, refuse an ID mismatch, strip the blank
+# lines, `reg import`, flush, and read the value back.
+#
+# It is a registry import, so the file is validated line by line first: a .reg
+# can write anywhere in the registry, and this one is allowed to write one key.
+cmd_license_install() {
+  local src="" force=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --force) force=1 ;;
+      -*) die "unknown flag: $arg" ;;
+      *) src="$arg" ;;
+    esac
+  done
+  [ -n "$src" ] || die "usage: ./mac/fsmac license install <key-file> [--force]"
+  [ -f "$src" ] || die "no such file: $src"
+  need_docker
+  if docker ps -q --filter "name=^${CONTAINER}$" | grep -q .; then
+    die "FORScan is running - close it from its own window first (settings save on a clean exit)"
+  fi
+
+  local tmp clean key_id hwid
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fsmac-key.XXXXXX") || die "mktemp failed"
+  clean="$tmp/key.reg"
+  # EXIT, not RETURN: every refusal below leaves through die(), which exits.
+  # shellcheck disable=SC2064  # expand now: tmp is local
+  trap "rm -rf '$tmp'" EXIT
+
+  tr -d '\r' < "$src" | awk 'NF' > "$clean"
+  local why
+  why=$(awk '
+    NR==1 { if ($0 != "REGEDIT4" && $0 != "Windows Registry Editor Version 5.00") { print "not a registry export"; bad=1; exit } next }
+    /^\[/ { if ($0 != "[HKEY_CURRENT_USER\\Software\\Astech\\FORScan]") { print "writes outside HKCU\\Software\\Astech\\FORScan"; bad=1; exit }
+            hdr++; next }
+    /^"(Key|Id|KeyV2|KeyV2src|ExpirationDate|EAC)"=/ { next }
+    /^ +[0-9a-fA-F,]+\\?$/ { next }
+    { print "unexpected content on line " NR; bad=1; exit }
+    END { if (!bad && hdr != 1) print "expected exactly one key section" }' "$clean")
+  [ -z "$why" ] || die "refusing $src: $why"
+
+  key_id=$(sed -n 's/^"Id"="\(.*\)"$/\1/p' "$clean" | head -1)
+  [ -n "$key_id" ] || die "refusing $src: no \"Id\" value - not a FORScan key"
+  hwid=$(grep -oh 'Hardware Id: .*' "$FSLOG" 2>/dev/null | tr -d '\r' | tail -1)
+  hwid="${hwid#Hardware Id: }"
+  if [ -z "$hwid" ]; then
+    warn "no Hardware ID in the log yet, so the key cannot be checked against it"
+    [ "$force" = 1 ] || die "start FORScan once ('./mac/fsmac run'), or pass --force"
+  elif [ "$key_id" != "$hwid" ]; then
+    warn "this key is for Hardware ID $key_id, but this install is $hwid"
+    warn "FORScan would load it and stay on the Standard licence"
+    [ "$force" = 1 ] || die "refusing a key for another machine (--force to import it anyway)"
+  else
+    info "key matches this Hardware ID ($hwid)"
+  fi
+
+  info "importing into the wine registry (volume '$VOLUME')..."
+  docker run --rm --platform linux/amd64 --network none --entrypoint sh \
+    --cap-drop=ALL --security-opt=no-new-privileges:true \
+    -v "$VOLUME:/home/forscan/.wine" \
+    -v "$clean:/tmp/key.reg:ro" \
+    "$IMAGE" -c 'wine reg import "Z:\\tmp\\key.reg" >/dev/null 2>&1; wineserver -w
+                 grep -F "\"Id\"=\"$1\"" /home/forscan/.wine/user.reg >/dev/null' _ "$key_id" \
+    || die "import did not land - the registry has no Id=$key_id afterwards"
+  info "licence installed. Start FORScan; its log should say 'Extended License is active'"
+  info "back up the volume now - see README-mac.md -> Backing up"
+}
+
 # The Hardware ID, straight onto the Mac's clipboard.
 #
 # FORScan's own "Copy to Clipboard" button copies into WINE's clipboard, which
@@ -810,7 +928,9 @@ case "${1:-}" in
   detect) cmd_detect ;; probe) cmd_probe "$@" ;; selftest) cmd_selftest ;;
   doctor) cmd_doctor ;; logs) cmd_logs ;; test) cmd_test "${2:-}" ;;
   fslog) shift; cmd_fslog "$@" ;;
-  license) cmd_license "${2:-}" ;;
+  license)
+    if [ "${2:-}" = install ]; then shift 2; cmd_license_install "$@"
+    else cmd_license "${2:-}"; fi ;;
   hwid) cmd_hwid ;; open) cmd_open ;;
   resize) cmd_resize "${2:-}" ;; resolutions) cmd_resolutions ;;
   clean) cmd_clean ;; purge) cmd_purge ;;

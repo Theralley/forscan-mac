@@ -30,15 +30,69 @@ import sys
 BANNER = b"ELM327 v1.5\r\r>"
 PROMPT = b"\r>"
 OK = b"OK\r\r>"
+NO_DATA = b"NO DATA\r\r>"
+UNKNOWN = b"?\r\r>"
+
+LOG = None
+# --vehicle: answer like one Ford PCM on HS-CAN at 7E0/7E8, enough for FORScan
+# to get past "Unable to find PCM". Off by default so the transport-only tests
+# keep proving exactly what they always proved.
+VEHICLE = False
+STATE = {"header": b""}
+# Fake but well-formed: 17 characters, valid check digit position, not a real car.
+VIN = b"WF0XXXGCDX0000000"
+PCM_DIDS = {
+    b"0200": b"00 00",
+    b"F190": b" ".join(b"%02X" % c for c in VIN),
+}
+
+
+def answer(data):
+    return data + b"\r\r>"
+
+
+def vehicle_reply(cmd):
+    if cmd.startswith(b"ATSH"):
+        STATE["header"] = cmd[4:]
+        return OK
+    if cmd == b"ATRV":
+        return answer(b"12.6V")
+    if cmd == b"ATDP":
+        return answer(b"ISO 15765-4 (CAN 11/500)")
+    if cmd.startswith(b"AT"):
+        return OK
+    if cmd in (b"STI", b"VTI"):
+        return UNKNOWN              # a plain ELM327 clone, not an STN/vLinker
+    if not STATE["header"].endswith(b"7E0"):
+        return NO_DATA              # only the PCM exists in this car
+    # ELM allows a trailing response-count digit on service requests: 2202001
+    if cmd.startswith(b"22") and len(cmd) in (6, 7):
+        did = cmd[2:6]
+        data = PCM_DIDS.get(did)
+        if data is None:
+            return answer(b"7F 22 31")          # requestOutOfRange
+        return answer(b"62 " + did[:2] + b" " + did[2:] + b" " + data)
+    if cmd.startswith(b"0100"):
+        return answer(b"41 00 BE 3F A8 13")
+    if cmd.startswith(b"10"):
+        return answer(b"50 " + cmd[2:4] + b" 00 32 01 F4")
+    if cmd.startswith(b"3E"):
+        return answer(b"7E 00")
+    return answer(b"7F " + cmd[:2] + b" 11")    # serviceNotSupported
 
 
 def reply(cmd):
-    cmd = cmd.strip().upper()
+    cmd = cmd.strip().upper().replace(b" ", b"")
+    if LOG is not None:
+        LOG.write(cmd.decode("ascii", "replace") + "\n")
+        LOG.flush()
     if cmd.startswith(b"ATI") or cmd.startswith(b"ATZ"):
         return BANNER
-    if cmd:
-        return OK
-    return PROMPT          # bare CR - the wake-up obd-probe.py sends first
+    if not cmd:
+        return PROMPT          # bare CR - the wake-up obd-probe.py sends first
+    if VEHICLE:
+        return vehicle_reply(cmd)
+    return OK
 
 
 def converse(read, write):
@@ -89,7 +143,15 @@ def main():
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--tcp", type=int, metavar="PORT", help="serve on 127.0.0.1:PORT")
     g.add_argument("--pty", action="store_true", help="serve on a new PTY")
+    ap.add_argument("--log", metavar="FILE",
+                    help="append every command received to FILE, one per line")
+    ap.add_argument("--vehicle", action="store_true",
+                    help="also answer like a Ford PCM at 7E0 (FORScan finds a vehicle)")
     args = ap.parse_args()
+    global LOG, VEHICLE
+    VEHICLE = args.vehicle
+    if args.log:
+        LOG = open(args.log, "a", encoding="ascii")
     try:
         if args.pty:
             serve_pty()
