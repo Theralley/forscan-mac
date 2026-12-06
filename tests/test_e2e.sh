@@ -160,7 +160,7 @@ if [ "$FAIL" -ne 0 ]; then
   echo "---- FORScan log (profiling noise removed) ----"
   # FORScan logs the licence key on startup; never echo it into a terminal or CI log.
   tr -d '\r' < "$FSLOG" 2>/dev/null | grep -v 'Profiling' | tail -30 \
-    | sed -E 's/((Registry|Extended License|License) [Kk]ey:).*/\1 <redacted>/; s/^/  /'
+    | sed -E 's/((Registry|Extended License|License) [Kk]ey:|User name:|Hardware I[Dd]:).*/\1 <redacted>/; s/^/  /'
   echo "---- container log ----"
   docker logs "$CONTAINER" 2>&1 | tail -15 | sed 's/^/  /'
 fi

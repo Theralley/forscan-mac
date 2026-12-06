@@ -23,15 +23,15 @@
 #   ./mac/fsmac fslog [-f] [-a]  FORScan's own log - why it did or did not connect
 #   ./mac/fsmac license [file]   show the Hardware ID / stage a licence key file
 #   ./mac/fsmac license install <file>  write a key into the registry (checks the ID)
-#
-# Environment: FSMAC_OBD_PORT=<port> wires COM1 to 127.0.0.1:<port> instead of the
-# bridge (e.g. tests/elm327_sim.py); FSMAC_ALLOW_BAD=1 lets fetch take a version
-# the manifest marks bad.
 #   ./mac/fsmac hwid             Hardware ID -> the macOS clipboard (pbcopy)
 #   ./mac/fsmac open             open the link FORScan last tried to open
 #   ./mac/fsmac stop             stop a running FORScan container
 #   ./mac/fsmac clean            remove container + image (keeps the wine volume)
 #   ./mac/fsmac purge            remove everything including the wine prefix volume
+#
+# Environment: FSMAC_OBD_PORT=<port> wires COM1 to 127.0.0.1:<port> instead of the
+# bridge (e.g. tests/elm327_sim.py); FSMAC_ALLOW_BAD=1 lets fetch take a version
+# the manifest marks bad.
 set -uo pipefail
 
 IMAGE=forscan:mac
