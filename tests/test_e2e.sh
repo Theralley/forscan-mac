@@ -29,7 +29,7 @@ VNC_PORT="${E2E_VNC_PORT:-5998}"
 TIMEOUT="${E2E_TIMEOUT:-480}"
 CONTAINER="forscan-e2e-$$"
 VOLUME="forscan-e2e-$$"
-NETWORK=forscan-e2e-net
+NETWORK="forscan-e2e-net-$$"
 
 PASS=0
 FAIL=0
@@ -66,7 +66,8 @@ cleanup() {
   rm -rf "$WORK"
   return 0
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 echo "copying $SRC_VOLUME -> $VOLUME (read-only source)"
 docker run --rm --platform linux/amd64 --user 0 --entrypoint sh \
@@ -97,8 +98,7 @@ os.makedirs(os.path.dirname(p), exist_ok=True)
 open(p, "w", encoding="latin-1", newline="").write("\r\n".join(lines).rstrip("\r\n") + "\r\n")
 PY
 
-docker network inspect "$NETWORK" >/dev/null 2>&1 \
-  || docker network create --driver bridge \
+docker network create --driver bridge \
        -o com.docker.network.bridge.enable_icc=false "$NETWORK" >/dev/null
 
 echo "simulated Ford PCM on 127.0.0.1:$SIM_PORT"

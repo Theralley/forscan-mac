@@ -692,7 +692,9 @@ the bridge:
 ```bash
 ./tests/elm327_sim.py --tcp 7896 --vehicle &
 FSMAC_OBD_PORT=7896 ./mac/fsmac run
-``` `tests/elm327_sim.py` stands in for the hardware,
+```
+
+In every test, `tests/elm327_sim.py` stands in for the hardware:
 on a TCP port it replaces `obd-bridge.sh`, so the container's
 `socat → PTY → wine COM1` path runs for real against something that answers like an
 ELM327; on a PTY it replaces the adapter, so the bridge itself can be exercised.
