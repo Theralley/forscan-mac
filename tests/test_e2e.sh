@@ -158,7 +158,9 @@ grep -q '^22F190' "$SIMLOG" 2>/dev/null && ok "FORScan read the VIN (22 F190)" \
 if [ "$FAIL" -ne 0 ]; then
   echo
   echo "---- FORScan log (profiling noise removed) ----"
-  tr -d '\r' < "$FSLOG" 2>/dev/null | grep -v 'Profiling' | tail -30 | sed 's/^/  /'
+  # FORScan logs the licence key on startup; never echo it into a terminal or CI log.
+  tr -d '\r' < "$FSLOG" 2>/dev/null | grep -v 'Profiling' | tail -30 \
+    | sed -E 's/((Registry|Extended License|License) [Kk]ey:).*/\1 <redacted>/; s/^/  /'
   echo "---- container log ----"
   docker logs "$CONTAINER" 2>&1 | tail -15 | sed 's/^/  /'
 fi
